@@ -1,0 +1,85 @@
+//! Per-frame theme shared by all shell components.
+//! Geometry/fill colors use surface alpha; text and glyphs use foreground alpha.
+const std = @import("std");
+const dvui = @import("dvui");
+const Design = @import("design.zig");
+
+pub const Config = struct {
+    opacity: u32 = 100,
+    background_opacity: u32 = 100,
+    surface_opacity: u32 = 100,
+    foreground_opacity: u32 = 100,
+    bar_corner_radius: u32 = 10,
+    window_corner_radius: u32 = 16,
+    surface_corner_radius: u32 = 12,
+    control_corner_radius: u32 = 8,
+    popup_corner_radius: u32 = 16,
+    tooltip_corner_radius: u32 = 12,
+};
+
+pub const Palette = Design.Palette;
+
+// Rendering is confined to the shared event loop; every view installs its palette.
+pub var colors: Palette = .{};
+var surface_opacity: f32 = 1;
+pub var foreground_opacity: f32 = 1;
+pub const LayerRadii = struct { bar: f32 = 10, window: f32 = 16, surface: f32 = 12, control: f32 = 8, popup: f32 = 16, tooltip: f32 = 12 };
+pub var radii: LayerRadii = .{};
+
+pub fn radius(value: u32) f32 {
+    return @floatFromInt(@min(value, 128));
+}
+
+pub fn opacityFraction(percent: u32) f32 {
+    return @as(f32, @floatFromInt(@min(percent, 100))) / 100;
+}
+
+pub fn paletteFor(settings: Config) Palette {
+    var palette: Palette = .{};
+    inline for (@typeInfo(Palette).@"struct".field_names, 0..) |field_name, index| {
+        const percent = switch (comptime @as(std.meta.FieldEnum(Palette), @fromBackingInt(@intCast(index)))) {
+            .background => settings.background_opacity,
+            .surface, .raised, .border, .sidebar, .input, .selected, .track, .divider, .destructive, .selected_icon, .slider_thumb => settings.surface_opacity,
+            .text, .muted, .accent, .warning, .danger => settings.foreground_opacity,
+        };
+        @field(palette, field_name) = @field(palette, field_name).opacity(opacityFraction(percent));
+    }
+    return palette;
+}
+
+pub fn surfaceColor(color: dvui.Color) dvui.Color {
+    return color.opacity(surface_opacity);
+}
+
+pub fn foregroundColor(color: dvui.Color) dvui.Color {
+    return color.opacity(foreground_opacity);
+}
+
+pub fn install(settings: Config, reduced_motion: bool) void {
+    // The pinned DVUI hover/animation gate is global; set it for each active frame.
+    dvui.reduce_motion = reduced_motion;
+    colors = paletteFor(settings);
+    surface_opacity = opacityFraction(settings.surface_opacity);
+    foreground_opacity = opacityFraction(settings.foreground_opacity);
+    radii = .{ .bar = radius(settings.bar_corner_radius), .window = radius(settings.window_corner_radius), .surface = radius(settings.surface_corner_radius), .control = radius(settings.control_corner_radius), .popup = radius(settings.popup_corner_radius), .tooltip = radius(settings.tooltip_corner_radius) };
+    // Dropdown popups and their rows use DVUI defaults rather than selector options.
+    dvui.FloatingMenuWidget.defaults.corners = .all(radii.popup);
+    dvui.MenuItemWidget.defaults.corners = .all(radii.control);
+    // Native grab geometry insets each side by 2px: an 8px strip yields a 4px thumb.
+    dvui.ScrollBarWidget.defaults.min_size_content = .{ .w = Design.Size.scrollbar + 4, .h = Design.Size.scrollbar + 4 };
+    dvui.alphaSet(opacityFraction(settings.opacity));
+    var theme = dvui.themeGet();
+    theme.dark = true;
+    theme.fill = colors.surface;
+    theme.fill_hover = colors.raised;
+    theme.fill_press = surfaceColor((Palette{}).background);
+    theme.text = colors.text;
+    theme.border = colors.border;
+    theme.focus = surfaceColor((Palette{}).accent);
+    theme.text_select = colors.accent;
+    theme.control = .{ .fill = colors.surface, .fill_hover = colors.raised, .fill_press = surfaceColor((Palette{}).background), .text = colors.text, .border = colors.border };
+    theme.window = .{ .fill = colors.surface, .text = colors.text, .border = colors.border };
+    theme.highlight = .{ .fill = surfaceColor((Palette{}).accent), .fill_hover = surfaceColor((Palette{}).accent.lerp((Palette{}).text, 0.08)), .fill_press = surfaceColor((Palette{}).accent), .text = foregroundColor((Palette{}).background), .border = surfaceColor((Palette{}).accent) };
+    theme.err = .{ .fill = surfaceColor((Palette{}).danger), .text = foregroundColor((Palette{}).background), .border = surfaceColor((Palette{}).danger) };
+    dvui.themeSet(theme);
+}

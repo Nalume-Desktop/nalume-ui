@@ -1,0 +1,12 @@
+.{
+    .name = .nalume_ui,
+    .version = "0.0.0",
+    .fingerprint = 0x158cdd517dfe2a0c,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .dvui = .{ .path = "../dvui" },
+        .views = .{ .path = "../views" },
+        .system_fonts = .{ .path = "../system-fonts" },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "root.zig", "components.zig", "design.zig", "theme.zig", "font_runtime.zig", "README.md" },
+}
