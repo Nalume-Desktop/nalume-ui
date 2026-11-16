@@ -210,10 +210,11 @@ pub const Fonts = struct {
     pub fn applyTheme(self: *const Fonts) void {
         if (self.bodyAlias().len == 0) return;
         var theme = dvui.themeGet();
-        theme.font_body = theme.font_body.withFamily(self.bodyAlias()).withSize(11.7);
-        theme.font_title = theme.font_body.withSize(14).withWeight(.bold);
-        theme.font_heading = theme.font_title.withSize(15.6);
-        theme.font_mono = theme.font_mono.withFamily(self.monoAlias()).withSize(11.7);
+        const typography = @import("typography.zig");
+        theme.font_body = typography.resolve(theme.font_body.withFamily(self.bodyAlias()), .body);
+        theme.font_title = typography.resolve(theme.font_body, .section);
+        theme.font_heading = typography.resolve(theme.font_body, .page);
+        theme.font_mono = typography.resolve(theme.font_mono.withFamily(self.monoAlias()), .mono);
         dvui.themeSet(theme);
     }
 

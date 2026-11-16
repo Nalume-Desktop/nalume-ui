@@ -1,28 +1,23 @@
 //! Shared Nalume controls, design tokens, theme, and system-font sizing.
-const dvui = @import("dvui");
 
+pub const settings = @import("settings.zig");
 pub const components = @import("components.zig");
 pub const design = @import("design.zig");
 pub const theme = @import("theme.zig");
 pub const fonts = @import("font_runtime.zig");
 
-/// Size the active body font in em pixels. Requires an active DVUI frame.
-pub fn desktopFont(pixels: f32) dvui.Font {
-    const base = dvui.Font.theme(.body);
-    // DVUI sizes the capital M; query the system face at a stable probe size.
-    const scale = dvui.parentGet().screenRectScale(dvui.Rect{}).s;
-    const entry = dvui.fontCacheGet(base.withSize(64 * scale)) catch return base.withSize(pixels);
-    const em_pixels: f32 = if (comptime dvui.useFreeType)
-        @floatFromInt(entry.face.*.size.*.metrics.y_ppem)
-    else
-        entry.scaleFactor / dvui.c.stbtt_ScaleForMappingEmToPixels(&entry.face, 1.0);
-    if (!(em_pixels > 0 and entry.em_height > 0)) return base.withSize(pixels);
-    return base.withSize(pixels * entry.em_height / em_pixels);
+pub const typography = @import("typography.zig");
+
+/// Legacy pixel sizing for applications not yet migrated to semantic roles.
+pub fn desktopFont(pixels: f32) @import("dvui").Font {
+    return typography.sized(@import("dvui").Font.theme(.body), pixels);
 }
 
 test {
     _ = components;
+    _ = settings;
     _ = design;
     _ = theme;
+    _ = typography;
     if (@import("nalume_ui_options").native_types) _ = fonts;
 }

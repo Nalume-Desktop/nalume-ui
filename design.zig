@@ -2,17 +2,6 @@
 //! Font families remain supplied by the system font controller.
 const dvui = @import("dvui");
 
-pub const Type = struct {
-    pub const workspace: f32 = 12;
-    pub const caption: f32 = 13;
-    pub const section: f32 = 14;
-    pub const body: f32 = 15;
-    pub const title: f32 = 18;
-    pub const page: f32 = 20;
-    pub const brand: f32 = 28;
-    pub const display: f32 = 36;
-};
-
 pub const Space = struct {
     pub const tiny: f32 = 4;
     pub const small: f32 = 8;

@@ -7,12 +7,22 @@ The exported Zig module is `nalume_ui`.
 Public root exports:
 
 - `components`: stateless controls returning user intent, including buttons, switches, sliders, menus, tabs, input styling, and device rows.
-- `design`: typography, spacing, size tokens, and palette.
-- `theme`: neutral Config, palette and opacity helpers, and per-frame theme installation.
+- `design`: spacing, size tokens, and palette.
+- `typography`: semantic roles and system-face em-pixel conversion.
+- `theme`: Config, palette, opacity, radii, `font(role)`, `scaledFont(role, scale)`, and per-frame installation.
+- `settings`: shared page titles, cards, footer metrics, and cancel/apply/reload actions.
 - `fonts.Fonts`: shared asynchronous font runtime. Create with `Fonts.create(allocator, io, environ, application)` using an application config directory such as `"zfiler"` or `"launcher"`.
-- `desktopFont(pixels: f32) dvui.Font`: em-pixel sizing using the active system body font. Call within an active DVUI frame.
+- `desktopFont(pixels: f32) dvui.Font`: retained for applications not yet migrated. New pages use semantic roles instead.
 
 Consumers supply application state and actions. Attach `fonts.hooks()` to `views.Manager.font_hooks` before creating views. Poll `fonts.poll(view)` outside frames and keep processing while `fonts.busy()`. After `theme.install`, call `fonts.applyTheme()` in each frame to install the body/mono aliases and common type scale. Destroy views and their Manager before `fonts.destroy()` so leases outlive all DVUI borrows. Theme installation mutates shared DVUI and library state on the rendering thread.
+
+## Typography contract
+
+Ordinary pages select roles, never numeric font sizes. `theme.font(.page)` is 20 em pixels, `.section` 16, `.body` and `.control` 14, and `.caption` 13. These sizes and role weights live only in `typography.zig`; the active system family and actual font metrics determine the DVUI size. Workspace labels, prominent values, monospace text, and fitted clocks have explicit roles too.
+
+Controls supply their default font. Prefer `components.pageTitle`, `sectionTitle`, `fieldLabel`, and `caption` for text, and `settings.pageTitle`, `card`, and `footer` for settings layouts. Footer results are intents; persistence and dirty-draft confirmation remain in the application.
+
+Use `theme.scaledFont` for geometric preview scaling. Only explicit user-controlled font specimens should use low-level sizing. The zushell UI regression suite checks for unreviewed direct font sizing in its pages. File manager and launcher migration is intentionally deferred.
 
 ## Dependency contract
 

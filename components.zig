@@ -7,12 +7,25 @@ const C = &Theme.colors;
 const radii = &Theme.radii;
 
 pub fn text(src: std.builtin.SourceLocation, str: []const u8, color: dvui.Color, opts: dvui.Options) void {
-    dvui.labelNoFmt(src, str, .{ .align_y = 0.5 }, opts.override(.{ .font = opts.font orelse dvui.Font.theme(.body), .padding = opts.padding orelse .{}, .color_text = .{ .color = color } }));
+    dvui.labelNoFmt(src, str, .{ .align_y = 0.5 }, opts.override(.{ .font = opts.font orelse Theme.font(.control), .padding = opts.padding orelse .{}, .color_text = .{ .color = color } }));
 }
 
 /// Shared surface styling; callers keep geometry and native value validation.
+pub fn pageTitle(src: std.builtin.SourceLocation, value: []const u8, opts: dvui.Options) void {
+    text(src, value, C.text, opts.override(.{ .font = Theme.font(.page) }));
+}
+pub fn sectionTitle(src: std.builtin.SourceLocation, value: []const u8, opts: dvui.Options) void {
+    text(src, value, C.text, opts.override(.{ .font = Theme.font(.section) }));
+}
+pub fn fieldLabel(src: std.builtin.SourceLocation, value: []const u8, opts: dvui.Options) void {
+    text(src, value, C.muted, opts.override(.{ .font = Theme.font(.control) }));
+}
+pub fn caption(src: std.builtin.SourceLocation, value: []const u8, opts: dvui.Options) void {
+    text(src, value, C.muted, opts.override(.{ .font = Theme.font(.caption) }));
+}
+
 pub fn inputOptions(opts: dvui.Options) dvui.Options {
-    return @as(dvui.Options, .{ .font = dvui.Font.theme(.body), .corners = .all(radii.control), .border = .all(1), .background = true, .color_fill = .{ .color = C.input }, .color_border = .{ .color = C.border } }).override(opts);
+    return @as(dvui.Options, .{ .font = Theme.font(.control), .corners = .all(radii.control), .border = .all(1), .background = true, .color_fill = .{ .color = C.input }, .color_border = .{ .color = C.border } }).override(opts);
 }
 
 pub fn select(src: std.builtin.SourceLocation, entries: []const []const u8, choice: dvui.DropdownChoice(usize), init_opts: dvui.DropdownInitOptions, opts: dvui.Options) bool {
@@ -47,7 +60,7 @@ pub fn tab(src: std.builtin.SourceLocation, label: []const u8, selected: bool, c
         var content = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .gravity_y = 0.5, .padding = .{}, .margin = .{}, .role = .none });
         defer content.deinit();
         if (config.icon) |svg| dvui.icon(@src(), label, svg, .{}, .{ .min_size_content = .all(Design.Size.icon), .max_size_content = .all(Design.Size.icon), .gravity_y = 0.5, .padding = .{}, .margin = .{ .w = 10 }, .color_text = .{ .color = color }, .role = .none });
-        dvui.labelNoFmt(@src(), label, .{ .align_x = config.align_x, .align_y = 0.5 }, .{ .expand = .horizontal, .padding = .{}, .margin = .{}, .font = (opts.font orelse dvui.Font.theme(.body)).withWeight(if (selected) .bold else .normal), .color_text = .{ .color = color }, .role = .none });
+        dvui.labelNoFmt(@src(), label, .{ .align_x = config.align_x, .align_y = 0.5 }, .{ .expand = .horizontal, .padding = .{}, .margin = .{}, .font = (opts.font orelse Theme.font(.control)).withWeight(if (selected) .bold else .normal), .color_text = .{ .color = color }, .role = .none });
     }
     widget.drawFocus();
     return widget.clicked();
@@ -83,7 +96,7 @@ pub fn button(src: std.builtin.SourceLocation, name: []const u8, config: Button,
         var content = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = config.align_x, .gravity_y = 0.5, .padding = .{}, .margin = .{}, .role = .none });
         defer content.deinit();
         if (config.icon) |svg| dvui.icon(@src(), name, svg, .{}, .{ .min_size_content = .all(16), .max_size_content = .all(16), .gravity_y = 0.5, .padding = .{}, .margin = .{ .w = Design.Space.small }, .color_text = .{ .color = foreground }, .role = .none });
-        text(@src(), name, foreground, .{ .gravity_y = 0.5, .padding = .{}, .margin = .{}, .font = (opts.font orelse dvui.Font.theme(.body)).withWeight(config.weight), .role = .none });
+        text(@src(), name, foreground, .{ .gravity_y = 0.5, .padding = .{}, .margin = .{}, .font = (opts.font orelse Theme.font(.control)).withWeight(config.weight), .role = .none });
     }
     widget.drawFocus();
     return config.enabled and widget.clicked();
@@ -103,7 +116,7 @@ pub fn switchRow(src: std.builtin.SourceLocation, label: []const u8, current: bo
         } else dvui.AccessKit.nodeSetDisabled(node);
     }
     {
-        var label_layout = dvui.textLayout(@src(), .{ .process_events_in_deinit = false }, .{ .expand = .horizontal, .gravity_y = 0.5, .padding = .{}, .margin = .{}, .background = false, .font = opts.font orelse dvui.Font.theme(.body), .color_text = .{ .color = if (enabled) C.text else C.muted }, .role = .none });
+        var label_layout = dvui.textLayout(@src(), .{ .process_events_in_deinit = false }, .{ .expand = .horizontal, .gravity_y = 0.5, .padding = .{}, .margin = .{}, .background = false, .font = opts.font orelse Theme.font(.control), .color_text = .{ .color = if (enabled) C.text else C.muted }, .role = .none });
         label_layout.addText(label, .{});
         label_layout.deinit();
     }
@@ -262,6 +275,7 @@ pub const MenuRow = struct {
     icon: ?[]const u8 = null,
     enabled: bool = true,
     height: f32 = 40,
+    align_x: f32 = 0,
 };
 
 /// Standard Bar menu row; callers provide content and actions, not paint passes.
@@ -272,10 +286,10 @@ pub fn menuRow(src: std.builtin.SourceLocation, name: []const u8, config: MenuRo
     if (!config.enabled) {
         if (item.data().accesskit_node()) |node| dvui.AccessKit.nodeSetDisabled(node);
     }
-    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .gravity_y = 0.5 });
     defer row.deinit();
     if (config.icon) |bytes| dvui.icon(@src(), name, bytes, .{}, .{ .min_size_content = .{ .w = 16, .h = 16 }, .max_size_content = .{ .w = 16, .h = 16 }, .gravity_y = 0.5, .padding = .{}, .margin = .{ .w = 8 }, .color_text = .{ .color = color }, .role = .none });
-    text(@src(), name, color, .{ .expand = .horizontal, .min_size_content = .{ .h = 20 }, .font = opts.font });
+    dvui.labelNoFmt(@src(), name, .{ .align_x = config.align_x, .align_y = 0.5 }, .{ .expand = .horizontal, .min_size_content = .{ .h = 20 }, .font = opts.font orelse Theme.font(.control), .padding = .{}, .color_text = .{ .color = color } });
     return config.enabled and item.activeRect() != null;
 }
 
@@ -302,8 +316,8 @@ pub fn deviceRow(src: std.builtin.SourceLocation, id: usize, name: []const u8, d
         {
             var labels = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .gravity_y = 0.5, .padding = .{}, .margin = .{}, .role = .none });
             defer labels.deinit();
-            dvui.labelNoFmt(@src(), name, .{ .ellipsize = true }, .{ .expand = .horizontal, .font = dvui.Font.theme(.body).withSize(Design.Type.body).withWeight(if (selected) .bold else .normal), .color_text = .{ .color = if (enabled) C.text else C.muted }, .padding = .{}, .margin = .{}, .role = .none });
-            dvui.labelNoFmt(@src(), detail, .{ .ellipsize = true }, .{ .expand = .horizontal, .font = dvui.Font.theme(.body).withSize(Design.Type.caption), .color_text = .{ .color = if (selected and enabled) C.text else C.muted }, .padding = .{}, .margin = .{}, .role = .none });
+            dvui.labelNoFmt(@src(), name, .{ .ellipsize = true }, .{ .expand = .horizontal, .font = Theme.font(.body).withWeight(if (selected) .bold else .normal), .color_text = .{ .color = if (enabled) C.text else C.muted }, .padding = .{}, .margin = .{}, .role = .none });
+            dvui.labelNoFmt(@src(), detail, .{ .ellipsize = true }, .{ .expand = .horizontal, .font = Theme.font(.caption), .color_text = .{ .color = if (selected and enabled) C.text else C.muted }, .padding = .{}, .margin = .{}, .role = .none });
         }
         dvui.icon(@src(), if (selected) "已连接" else "详情", trailing_icon, .{}, .{ .min_size_content = .all(16), .max_size_content = .all(16), .gravity_y = 0.5, .margin = .{ .x = Design.Space.small }, .padding = .{}, .color_text = .{ .color = if (selected and enabled) C.accent else C.muted }, .role = .none });
     }

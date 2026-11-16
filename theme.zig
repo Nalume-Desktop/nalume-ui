@@ -3,6 +3,10 @@
 const std = @import("std");
 const dvui = @import("dvui");
 const Design = @import("design.zig");
+pub const typography = @import("typography.zig");
+pub const Role = typography.Role;
+pub const font = typography.font;
+pub const scaledFont = typography.scaled;
 
 pub const Config = struct {
     opacity: u32 = 100,
@@ -69,6 +73,10 @@ pub fn install(settings: Config, reduced_motion: bool) void {
     dvui.ScrollBarWidget.defaults.min_size_content = .{ .w = Design.Size.scrollbar + 4, .h = Design.Size.scrollbar + 4 };
     dvui.alphaSet(opacityFraction(settings.opacity));
     var theme = dvui.themeGet();
+    theme.font_body = typography.resolve(theme.font_body, .body);
+    theme.font_title = typography.resolve(theme.font_body, .section);
+    theme.font_heading = typography.resolve(theme.font_body, .page);
+    theme.font_mono = typography.resolve(theme.font_mono, .mono);
     theme.dark = true;
     theme.fill = colors.surface;
     theme.fill_hover = colors.raised;
