@@ -276,21 +276,43 @@ pub const MenuRow = struct {
     enabled: bool = true,
     height: f32 = 40,
     align_x: f32 = 0,
+    left_click_only: bool = false,
 };
 
 /// Standard Bar menu row; callers provide content and actions, not paint passes.
 pub fn menuRow(src: std.builtin.SourceLocation, name: []const u8, config: MenuRow, opts: dvui.Options) bool {
     const color = if (config.enabled) C.text else C.muted;
-    var item = menuItem(src, .{ .highlight_only = !config.enabled }, @as(dvui.Options, .{ .tab_index = if (config.enabled) null else 0, .expand = .horizontal, .padding = .all(6), .margin = .{}, .corners = .all(radii.control), .min_size_content = .{ .h = @max(0, config.height - 12) }, .label = .{ .text = name }, .color_text = .{ .color = color } }).override(opts));
-    defer item.deinit();
-    if (!config.enabled) {
-        if (item.data().accesskit_node()) |node| dvui.AccessKit.nodeSetDisabled(node);
-    }
+    const options = @as(dvui.Options, .{
+        .tab_index = if (config.enabled and !config.left_click_only) null else 0,
+        .expand = .horizontal,
+        .padding = .all(6),
+        .margin = .{},
+        .corners = .all(radii.control),
+        .min_size_content = .{ .h = @max(0, config.height - 12) },
+        .label = .{ .text = name },
+        .color_text = .{ .color = color },
+    }).override(opts);
+    var pointer_button: dvui.ButtonWidget = undefined;
+    const item = if (config.left_click_only) null else menuItem(src, .{ .highlight_only = !config.enabled }, options);
+    defer if (item) |widget| widget.deinit() else pointer_button.deinit();
+    const activated = if (item) |widget| blk: {
+        if (!config.enabled) if (widget.data().accesskit_node()) |node| dvui.AccessKit.nodeSetDisabled(node);
+        break :blk widget.activeRect() != null;
+    } else blk: {
+        pointer_button.init(src, .{ .draw_focus = false, .grayed = !config.enabled }, @as(dvui.Options, .{ .border = .{}, .color_fill_hover = .{ .color = C.raised } }).override(options));
+        if (config.enabled) {
+            if (dvui.clickedEx(pointer_button.data(), .{ .hovered = &pointer_button.hover })) |event| {
+                pointer_button.click = event == .mouse and event.mouse.button == .left;
+            }
+        }
+        pointer_button.drawBackground();
+        break :blk pointer_button.clicked();
+    };
     var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .gravity_y = 0.5 });
     defer row.deinit();
     if (config.icon) |bytes| dvui.icon(@src(), name, bytes, .{}, .{ .min_size_content = .{ .w = 16, .h = 16 }, .max_size_content = .{ .w = 16, .h = 16 }, .gravity_y = 0.5, .padding = .{}, .margin = .{ .w = 8 }, .color_text = .{ .color = color }, .role = .none });
     dvui.labelNoFmt(@src(), name, .{ .align_x = config.align_x, .align_y = 0.5 }, .{ .expand = .horizontal, .min_size_content = .{ .h = 20 }, .font = opts.font orelse Theme.font(.control), .padding = .{}, .color_text = .{ .color = color } });
-    return config.enabled and item.activeRect() != null;
+    return config.enabled and activated;
 }
 
 pub fn iconTile(src: std.builtin.SourceLocation, icon: []const u8, selected: bool) void {
