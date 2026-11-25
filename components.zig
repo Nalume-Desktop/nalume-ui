@@ -28,14 +28,65 @@ pub fn inputOptions(opts: dvui.Options) dvui.Options {
     return @as(dvui.Options, .{ .font = Theme.font(.control), .corners = .all(radii.control), .border = .all(1), .background = true, .color_fill = .{ .color = C.input }, .color_border = .{ .color = C.border } }).override(opts);
 }
 
-pub fn select(src: std.builtin.SourceLocation, entries: []const []const u8, choice: dvui.DropdownChoice(usize), init_opts: dvui.DropdownInitOptions, opts: dvui.Options) bool {
-    // Dropdown option highlights update immediately, without a hover crossfade.
+pub fn initSelect(dropdown: *dvui.DropdownWidget, src: std.builtin.SourceLocation, label: []const u8, selected: ?usize, opts: dvui.Options) void {
+    const options = inputOptions(opts).override(.{
+        .color_text = .{ .color = C.text },
+        .color_text_hover = .{ .color = C.text },
+        .color_fill_hover = .{ .color = C.selected },
+    });
+    // Keep DVUI's popup and keyboard behavior, but give the trigger a single aligned row.
+    dropdown.init(src, .{ .selected_index = selected }, options);
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .padding = .{}, .margin = .{}, .role = .none });
+    defer row.deinit();
+    const style = options.strip().override(.{ .gravity_y = 0.5, .padding = .{}, .margin = .{} });
+    dvui.labelNoFmt(@src(), label, .{ .ellipsize = true }, style.override(.{ .expand = .horizontal, .color_text = .{ .color = if (selected != null) C.text else C.muted } }));
+    dvui.icon(@src(), "展开", dvui.entypo.chevron_small_down, .{}, style.override(.{ .min_size_content = .all(14), .max_size_content = .all(14), .margin = .{ .x = Design.Space.small }, .role = .none }));
+}
+
+pub fn select(src: std.builtin.SourceLocation, entries: []const []const u8, choice: *usize, opts: dvui.Options) bool {
     const previous_fade = dvui.hover_fade_secs;
     dvui.hover_fade_secs = 0;
     defer dvui.hover_fade_secs = previous_fade;
-    // Native popup rows inherit the input fill; pair it with readable text
-    // instead of the highlight theme's dark foreground.
-    return dvui.dropdown(src, entries, choice, init_opts, inputOptions(opts).override(.{ .color_text = .{ .color = C.text }, .color_text_hover = .{ .color = C.text }, .color_fill_hover = .{ .color = C.selected } }));
+    var dropdown: dvui.DropdownWidget = undefined;
+    initSelect(&dropdown, src, entries[choice.*], choice.*, opts);
+    defer dropdown.deinit();
+    if (!dropdown.dropped()) return false;
+
+    var changed = false;
+    for (entries, 0..) |entry, index| {
+        if (dropdown.addChoiceLabel(entry)) {
+            choice.* = index;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+pub fn disclosure(src: std.builtin.SourceLocation, label: []const u8, expanded: ?*bool, opts: dvui.Options) bool {
+    var widget: dvui.ButtonWidget = undefined;
+    widget.init(src, .{}, @as(dvui.Options, .{
+        .label = .{ .text = label },
+        .expand = .horizontal,
+        .min_size_content = .height(Design.Size.action),
+        .padding = .{},
+        .margin = .{},
+        .background = false,
+    }).override(opts));
+    defer widget.deinit();
+    const id = widget.data().id;
+    var value = if (expanded) |state| state.* else dvui.dataGetDefault(null, id, "expanded", bool, false);
+    widget.processEvents();
+    if (widget.clicked()) value = !value;
+    if (expanded) |state| state.* = value else dvui.dataSet(null, id, "expanded", value);
+    widget.drawBackground();
+    {
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .margin = .{}, .padding = .{}, .role = .none });
+        defer row.deinit();
+        dvui.icon(@src(), "展开", if (value) dvui.entypo.chevron_down else dvui.entypo.chevron_right, .{}, .{ .min_size_content = .all(14), .max_size_content = .all(14), .gravity_y = 0.5, .margin = .{ .w = Design.Space.small }, .padding = .{}, .color_text = .{ .color = C.muted }, .role = .none });
+        text(@src(), label, C.muted, .{ .expand = .horizontal, .gravity_y = 0.5, .font = opts.font orelse Theme.font(.caption), .margin = .{}, .role = .none });
+    }
+    widget.drawFocus();
+    return value;
 }
 
 pub fn numberEntry(src: std.builtin.SourceLocation, comptime T: type, init_opts: dvui.TextEntryNumberInitOptions(T), opts: dvui.Options) dvui.TextEntryNumberResult(T) {
@@ -103,6 +154,12 @@ pub fn button(src: std.builtin.SourceLocation, name: []const u8, config: Button,
 }
 
 pub fn switchRow(src: std.builtin.SourceLocation, label: []const u8, current: bool, enabled: bool, opts: dvui.Options) ?bool {
+    return switchRowWithDetail(src, label, null, current, enabled, opts);
+}
+
+pub const SwitchDetail = struct { text: []const u8, color: dvui.Color };
+
+pub fn switchRowWithDetail(src: std.builtin.SourceLocation, label: []const u8, detail: ?SwitchDetail, current: bool, enabled: bool, opts: dvui.Options) ?bool {
     var row = dvui.box(src, .{ .dir = .horizontal }, @as(dvui.Options, .{ .role = .ak_switch, .label = .{ .text = label }, .tab_index = if (enabled) null else 0, .expand = .horizontal, .min_size_content = .{ .h = Design.Size.action }, .padding = .{}, .margin = .{}, .background = false }).override(opts));
     defer row.deinit();
     dvui.tabIndexSet(row.data().id, row.data().options.tab_index, row.data().rectScale().r);
@@ -116,9 +173,12 @@ pub fn switchRow(src: std.builtin.SourceLocation, label: []const u8, current: bo
         } else dvui.AccessKit.nodeSetDisabled(node);
     }
     {
-        var label_layout = dvui.textLayout(@src(), .{ .process_events_in_deinit = false }, .{ .expand = .horizontal, .gravity_y = 0.5, .padding = .{}, .margin = .{}, .background = false, .font = opts.font orelse Theme.font(.control), .color_text = .{ .color = if (enabled) C.text else C.muted }, .role = .none });
-        label_layout.addText(label, .{});
-        label_layout.deinit();
+        var labels = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .gravity_y = 0.5, .padding = .{}, .margin = .{}, .role = .none });
+        defer labels.deinit();
+        dvui.labelNoFmt(@src(), label, .{ .ellipsize = true, .align_y = 0.5 }, .{ .expand = if (detail == null) .horizontal else .none, .gravity_y = 0.5, .padding = .{}, .margin = .{}, .font = opts.font orelse Theme.font(.control), .color_text = .{ .color = if (enabled) C.text else C.muted }, .role = .none });
+        if (detail) |status| {
+            dvui.labelNoFmt(@src(), status.text, .{ .ellipsize = true, .align_y = 0.5 }, .{ .expand = .horizontal, .gravity_y = 0.5, .padding = .{}, .margin = .{ .x = Design.Space.small }, .font = Theme.font(.caption), .color_text = .{ .color = status.color }, .role = .none });
+        }
     }
     const inset = Design.Size.switch_inset;
     const thumb_size = Design.Size.switch_height - 2 * inset;
@@ -316,12 +376,12 @@ pub fn menuRow(src: std.builtin.SourceLocation, name: []const u8, config: MenuRo
 }
 
 pub fn iconTile(src: std.builtin.SourceLocation, icon: []const u8, selected: bool) void {
-    var tile = dvui.box(src, .{}, .{ .min_size_content = .{ .w = 32, .h = 32 }, .max_size_content = .{ .w = 32, .h = 32 }, .gravity_y = 0.5, .padding = .{}, .margin = .{ .w = 12 }, .background = true, .color_fill = .{ .color = if (selected) C.selected_icon else C.raised }, .corners = .all(radii.control), .role = .none });
+    var tile = dvui.box(src, .{ .dir = .horizontal }, .{ .min_size_content = .all(Design.Size.icon_tile), .max_size_content = .all(Design.Size.icon_tile), .gravity_y = 0.5, .padding = .{}, .margin = .{ .w = Design.Space.medium }, .background = true, .color_fill = .{ .color = if (selected) C.selected_icon else C.raised }, .corners = .all(radii.control), .role = .none });
     defer tile.deinit();
     dvui.icon(@src(), "设备", icon, .{}, .{ .min_size_content = .{ .w = 16, .h = 16 }, .max_size_content = .{ .w = 16, .h = 16 }, .gravity_x = 0.5, .gravity_y = 0.5, .padding = .{}, .margin = .{}, .color_text = .{ .color = if (selected) C.accent else C.muted }, .role = .none });
 }
 
-pub fn deviceRow(src: std.builtin.SourceLocation, id: usize, name: []const u8, detail: []const u8, icon: []const u8, trailing_icon: []const u8, selected: bool, enabled: bool, opts: dvui.Options) bool {
+pub fn deviceRow(src: std.builtin.SourceLocation, id: usize, name: []const u8, detail: []const u8, icon: []const u8, trailing_icon: ?[]const u8, selected: bool, enabled: bool, opts: dvui.Options) bool {
     var widget: dvui.ButtonWidget = undefined;
     widget.init(src, .{}, @as(dvui.Options, .{ .id_extra = id, .expand = .horizontal, .tab_index = if (enabled) null else 0, .label = .{ .text = name }, .min_size_content = .{ .h = Design.Size.list_row }, .padding = .{ .x = Design.Space.small, .w = Design.Space.small }, .margin = .{}, .border = .{}, .corners = .all(radii.control), .background = true, .color_fill = .{ .color = if (selected) C.selected else C.surface }, .color_fill_hover = .{ .color = if (selected) C.selected else C.raised }, .color_fill_press = .{ .color = C.raised } }).override(opts));
     defer widget.deinit();
@@ -332,7 +392,7 @@ pub fn deviceRow(src: std.builtin.SourceLocation, id: usize, name: []const u8, d
     }
     widget.drawBackground();
     {
-        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .min_size_content = .{ .h = Design.Size.icon_tile }, .padding = .{}, .margin = .{}, .role = .none });
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .min_size_content = .height(Design.Size.icon_tile), .padding = .{}, .margin = .{}, .role = .none });
         defer row.deinit();
         iconTile(@src(), icon, selected);
         {
@@ -341,7 +401,7 @@ pub fn deviceRow(src: std.builtin.SourceLocation, id: usize, name: []const u8, d
             dvui.labelNoFmt(@src(), name, .{ .ellipsize = true }, .{ .expand = .horizontal, .font = Theme.font(.body).withWeight(if (selected) .bold else .normal), .color_text = .{ .color = if (enabled) C.text else C.muted }, .padding = .{}, .margin = .{}, .role = .none });
             dvui.labelNoFmt(@src(), detail, .{ .ellipsize = true }, .{ .expand = .horizontal, .font = Theme.font(.caption), .color_text = .{ .color = if (selected and enabled) C.text else C.muted }, .padding = .{}, .margin = .{}, .role = .none });
         }
-        dvui.icon(@src(), if (selected) "已连接" else "详情", trailing_icon, .{}, .{ .min_size_content = .all(16), .max_size_content = .all(16), .gravity_y = 0.5, .margin = .{ .x = Design.Space.small }, .padding = .{}, .color_text = .{ .color = if (selected and enabled) C.accent else C.muted }, .role = .none });
+        if (trailing_icon) |indicator| dvui.icon(@src(), if (selected) "已连接" else "详情", indicator, .{}, .{ .min_size_content = .all(16), .max_size_content = .all(16), .gravity_y = 0.5, .margin = .{ .x = Design.Space.small }, .padding = .{}, .color_text = .{ .color = if (selected and enabled) C.accent else C.muted }, .role = .none });
     }
     widget.drawFocus();
     return enabled and widget.clicked();
