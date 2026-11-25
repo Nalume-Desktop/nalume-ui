@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "name": "高对比深色",
+  "mode": "dark",
+  "colors": {
+    "background": "#111317",
+    "surface": "#191D23",
+    "raised": "#3D4856",
+    "text": "#FFFFFF",
+    "muted": "#D0D7E2",
+    "border": "#8595AA",
+    "accent": "#FFE083",
+    "warning": "#FFD082",
+    "danger": "#FFABA6",
+    "sidebar": "#15191F",
+    "input": "#0B0D10",
+    "selected": "#414E64",
+    "track": "#77899F",
+    "divider": "#56677C",
+    "destructive": "#4B242C",
+    "selected_icon": "#495973",
+    "slider_thumb": "#FFFFFF",
+    "input_border": "#9BAAC0",
+    "switch_track": "#8599B1",
+    "on_accent": "#15181D"
+  }
+}

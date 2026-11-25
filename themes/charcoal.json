@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "name": "炭灰",
+  "mode": "dark",
+  "colors": {
+    "background": "#1A1A1A",
+    "surface": "#252525",
+    "raised": "#3D3D3D",
+    "text": "#F1F1F1",
+    "muted": "#BEBEBE",
+    "border": "#737373",
+    "accent": "#C8C8C8",
+    "warning": "#E5C98D",
+    "danger": "#E9ACAC",
+    "sidebar": "#202020",
+    "input": "#171717",
+    "selected": "#424242",
+    "track": "#7C7C7C",
+    "divider": "#464646",
+    "destructive": "#3C3030",
+    "selected_icon": "#505050",
+    "slider_thumb": "#EDEDED",
+    "input_border": "#777777",
+    "switch_track": "#7C7C7C",
+    "on_accent": "#202020"
+  }
+}

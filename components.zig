@@ -25,7 +25,7 @@ pub fn caption(src: std.builtin.SourceLocation, value: []const u8, opts: dvui.Op
 }
 
 pub fn inputOptions(opts: dvui.Options) dvui.Options {
-    return @as(dvui.Options, .{ .font = Theme.font(.control), .corners = .all(radii.control), .border = .all(1), .background = true, .color_fill = .{ .color = C.input }, .color_border = .{ .color = C.border } }).override(opts);
+    return @as(dvui.Options, .{ .font = Theme.font(.control), .corners = .all(radii.control), .border = .all(1), .background = true, .color_fill = .{ .color = C.input }, .color_border = .{ .color = C.input_border } }).override(opts);
 }
 
 pub fn initSelect(dropdown: *dvui.DropdownWidget, src: std.builtin.SourceLocation, label: []const u8, selected: ?usize, opts: dvui.Options) void {
@@ -129,12 +129,12 @@ pub const Button = struct {
 pub fn button(src: std.builtin.SourceLocation, name: []const u8, config: Button, opts: dvui.Options) bool {
     const fill = if (!config.enabled) C.raised else switch (config.tone) {
         .neutral => C.raised,
-        .primary => Theme.surfaceColor((Design.Palette{}).accent),
+        .primary => Theme.surfaceColor(Theme.basePalette().accent),
         .danger => C.destructive,
     };
     const foreground = if (!config.enabled) C.muted else switch (config.tone) {
         .neutral => C.text,
-        .primary => Theme.foregroundColor((Design.Palette{}).input),
+        .primary => Theme.foregroundColor(Theme.basePalette().on_accent),
         .danger => C.danger,
     };
     const base: dvui.Options = .{ .label = .{ .text = name }, .tab_index = if (config.enabled) null else 0, .min_size_content = .{ .h = Design.Size.action }, .padding = .{ .x = Design.Space.medium, .w = Design.Space.medium }, .margin = .{}, .border = .{}, .background = true, .corners = .all(radii.control), .color_fill = .{ .color = fill }, .color_fill_hover = .{ .color = if (config.enabled) fill.lerp(C.selected, 0.15) else fill }, .color_fill_press = .{ .color = if (config.enabled) C.border else fill } };
@@ -182,10 +182,10 @@ pub fn switchRowWithDetail(src: std.builtin.SourceLocation, label: []const u8, d
     }
     const inset = Design.Size.switch_inset;
     const thumb_size = Design.Size.switch_height - 2 * inset;
-    const track_color = if (!enabled) C.border else if (current) Theme.surfaceColor((Design.Palette{}).accent) else C.track;
+    const track_color = if (!enabled) C.border else if (current) Theme.surfaceColor(Theme.basePalette().accent) else C.switch_track;
     var track = dvui.box(@src(), .{}, .{ .min_size_content = .{ .w = Design.Size.switch_width - 2 * inset, .h = thumb_size }, .max_size_content = .{ .w = Design.Size.switch_width - 2 * inset, .h = thumb_size }, .gravity_y = 0.5, .margin = .{ .x = Design.Space.medium }, .padding = .all(inset), .border = .{}, .corners = .all(Design.Size.switch_height / 2), .background = true, .color_fill = .{ .color = track_color }, .role = .none });
     defer track.deinit();
-    var thumb = dvui.box(@src(), .{}, .{ .rect = .{ .x = if (current) Design.Size.switch_width - Design.Size.switch_height else 0, .w = thumb_size, .h = thumb_size }, .padding = .{}, .margin = .{}, .corners = .all(thumb_size / 2), .background = true, .color_fill = .{ .color = Theme.surfaceColor(if (!enabled) (Design.Palette{}).muted else if (current) (Design.Palette{}).input else (Design.Palette{}).text) }, .role = .none });
+    var thumb = dvui.box(@src(), .{}, .{ .rect = .{ .x = if (current) Design.Size.switch_width - Design.Size.switch_height else 0, .w = thumb_size, .h = thumb_size }, .padding = .{}, .margin = .{}, .corners = .all(thumb_size / 2), .background = true, .color_fill = .{ .color = Theme.surfaceColor(if (!enabled) Theme.basePalette().muted else if (current) Theme.basePalette().on_accent else Theme.basePalette().text) }, .role = .none });
     thumb.deinit();
     if (enabled and dvui.focusedWidgetId() == row.data().id) track.data().focusBorder();
     return if (changed) !current else null;
@@ -263,7 +263,7 @@ pub fn slider(
     const text_before = dvui.dataGet(null, native_id, "_text_mode", bool) orelse false;
     native_opts.color_fill = .{ .color = if (text_before) C.input else dvui.Color.transparent };
     native_opts.color_fill_hover = .{ .color = if (text_before) C.raised else dvui.Color.transparent };
-    native_opts.color_fill_press = .{ .color = if (text_before) Theme.surfaceColor((Design.Palette{}).accent) else dvui.Color.transparent };
+    native_opts.color_fill_press = .{ .color = if (text_before) Theme.surfaceColor(Theme.basePalette().accent) else dvui.Color.transparent };
 
     // Obtain actual registered native geometry (also respects DVUI debug overrides).
     var native_data: dvui.WidgetData = undefined;
@@ -301,13 +301,13 @@ pub fn sliderTrack(data: *const dvui.WidgetData, fraction_raw: f32, enabled: boo
     if (fill_track and fraction > 0) {
         var filled = track.r;
         filled.w *= fraction;
-        filled.fill(.round(Design.Size.track * rs.s / 2), .{ .color = .{ .color = if (enabled) Theme.surfaceColor((Design.Palette{}).accent) else C.border }, .fade = 1.0 });
+        filled.fill(.round(Design.Size.track * rs.s / 2), .{ .color = .{ .color = if (enabled) Theme.surfaceColor(Theme.basePalette().accent) else C.border }, .fade = 1.0 });
     }
     const thumb = rs.rectToRectScale(.{ .x = center_x - Design.Size.thumb / 2, .y = center_y - Design.Size.thumb / 2, .w = Design.Size.thumb, .h = Design.Size.thumb });
-    thumb.r.fill(.round(Design.Size.thumb * rs.s / 2), .{ .color = .{ .color = if (enabled) Theme.surfaceColor((Design.Palette{}).accent) else C.border }, .fade = 1.0 });
+    thumb.r.fill(.round(Design.Size.thumb * rs.s / 2), .{ .color = .{ .color = if (enabled) Theme.surfaceColor(Theme.basePalette().accent) else C.border }, .fade = 1.0 });
     const inner_size = Design.Size.thumb - 2 * Design.Size.thumb_border;
     const inner = rs.rectToRectScale(.{ .x = center_x - inner_size / 2, .y = center_y - inner_size / 2, .w = inner_size, .h = inner_size });
-    inner.r.fill(.round(inner_size * rs.s / 2), .{ .color = .{ .color = if (enabled) C.slider_thumb else Theme.surfaceColor((Design.Palette{}).muted) }, .fade = 1.0 });
+    inner.r.fill(.round(inner_size * rs.s / 2), .{ .color = .{ .color = if (enabled) C.slider_thumb else Theme.surfaceColor(Theme.basePalette().muted) }, .fade = 1.0 });
 }
 
 pub fn menuItem(src: std.builtin.SourceLocation, init_opts: dvui.MenuItemWidget.InitOptions, opts: dvui.Options) *dvui.MenuItemWidget {
@@ -502,10 +502,10 @@ const FrameHarness = struct {
             switch (paint.cmd) {
                 .pathFillConvex => |fill| {
                     const color = fill.opts.color.toColor();
-                    if (std.meta.eql(color, Theme.surfaceColor((Design.Palette{}).accent))) self.accent_surfaces += 1;
+                    if (std.meta.eql(color, Theme.surfaceColor(Theme.basePalette().accent))) self.accent_surfaces += 1;
                     if (std.meta.eql(color, C.slider_thumb)) self.thumb_surfaces += 1;
                     if (std.meta.eql(color, C.selected_icon)) self.icon_surfaces += 1;
-                    const switch_color = if (!self.enabled) C.border else if (self.toggled) Theme.surfaceColor((Design.Palette{}).accent) else C.track;
+                    const switch_color = if (!self.enabled) C.border else if (self.toggled) Theme.surfaceColor(Theme.basePalette().accent) else C.switch_track;
                     if (std.meta.eql(color, switch_color)) {
                         var left: f32 = std.math.inf(f32);
                         var top: f32 = std.math.inf(f32);
@@ -555,7 +555,7 @@ test "design frame shared controls honor draft geometry layer alpha and disabled
     try std.testing.expect(harness.accent_surfaces >= 2);
     try std.testing.expectEqual(@as(usize, 1), harness.thumb_surfaces);
     try std.testing.expectEqual(@as(usize, 1), harness.icon_surfaces);
-    try std.testing.expectEqualDeep(Theme.foregroundColor((Design.Palette{}).input), harness.primary_text.?);
+    try std.testing.expectEqualDeep(Theme.foregroundColor(Theme.basePalette().on_accent), harness.primary_text.?);
     const row = (try dvui.testing.tagGet("shared-device")).rect;
     try std.testing.expect(row.h >= 48 * scale);
     try std.testing.expectApproxEqAbs(228 * scale, row.w, 1);

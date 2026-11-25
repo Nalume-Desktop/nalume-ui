@@ -8,5 +8,5 @@
         .views = .{ .path = "../views" },
         .system_fonts = .{ .path = "../system-fonts" },
     },
-    .paths = .{ "build.zig", "build.zig.zon", "root.zig", "components.zig", "design.zig", "theme.zig", "font_runtime.zig", "README.md" },
+    .paths = .{ "build.zig", "build.zig.zon", "root.zig", "components.zig", "settings.zig", "design.zig", "theme.zig", "theme_store.zig", "config_paths.zig", "themes", "typography.zig", "font_runtime.zig", "README.md" },
 }

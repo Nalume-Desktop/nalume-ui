@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "name": "冷灰深色",
+  "mode": "dark",
+  "colors": {
+    "background": "#21252F",
+    "surface": "#2B303D",
+    "raised": "#424C60",
+    "text": "#EDF1FA",
+    "muted": "#BFC8DA",
+    "border": "#68758A",
+    "accent": "#A8CAFF",
+    "warning": "#F3CA78",
+    "danger": "#FFABA8",
+    "sidebar": "#292E3A",
+    "input": "#1C2029",
+    "selected": "#3A5278",
+    "track": "#73839E",
+    "divider": "#485268",
+    "destructive": "#4A2C36",
+    "selected_icon": "#455E84",
+    "slider_thumb": "#E5EFFF",
+    "input_border": "#74829C",
+    "switch_track": "#7889A4",
+    "on_accent": "#172235"
+  }
+}

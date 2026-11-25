@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "name": "深松绿",
+  "mode": "dark",
+  "colors": {
+    "background": "#242C29",
+    "surface": "#2C3730",
+    "raised": "#3F5147",
+    "text": "#EFF5F2",
+    "muted": "#B6BDB9",
+    "border": "#687970",
+    "accent": "#88DBB3",
+    "warning": "#EFC162",
+    "danger": "#F29A93",
+    "sidebar": "#2C3730",
+    "input": "#1C231F",
+    "selected": "#365947",
+    "track": "#73877A",
+    "divider": "#48584F",
+    "destructive": "#432C2C",
+    "selected_icon": "#3D5D4B",
+    "slider_thumb": "#D9F4E6",
+    "input_border": "#75877C",
+    "switch_track": "#7D9084",
+    "on_accent": "#1C231F"
+  }
+}

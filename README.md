@@ -10,6 +10,8 @@ Public root exports:
 - `design`: spacing, size tokens, and palette.
 - `typography`: semantic roles and system-face em-pixel conversion.
 - `theme`: Config, palette, opacity, radii, `font(role)`, `scaledFont(role, scale)`, and per-frame installation.
+- `config_paths`: `rootPath` resolves the shared `$XDG_CONFIG_HOME/nalume` directory and `appPath` resolves a named application subdirectory. Both fall back to `$HOME/.config/nalume` if the XDG path is missing, empty, or relative.
+- `theme_store`: Initializes, loads, and saves theme configuration in the shared directory returned by `config_paths.rootPath`.
 - `settings`: shared page titles, cards, footer metrics, and cancel/apply/reload actions.
 - `fonts.Fonts`: shared asynchronous font runtime. Create with `Fonts.create(allocator, io, environ, application)` using an application config directory such as `"zfiler"` or `"launcher"`.
 - `desktopFont(pixels: f32) dvui.Font`: retained for applications not yet migrated. New pages use semantic roles instead.

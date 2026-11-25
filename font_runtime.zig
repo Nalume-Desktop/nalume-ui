@@ -163,11 +163,23 @@ pub const Fonts = struct {
     message: ?[]const u8 = null,
 
     pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, application: []const u8) !*Fonts {
+        const path = preferences_file.configPath(allocator, environ, application) catch null;
+        return createWithOwnedPath(allocator, io, path);
+    }
+
+    /// Store font preferences alongside the caller's other application settings.
+    pub fn createInConfigDirectory(allocator: std.mem.Allocator, io: std.Io, config_dir: ?[]const u8) !*Fonts {
+        const path = if (config_dir) |dir| try std.fs.path.join(allocator, &.{ dir, "fonts.json" }) else null;
+        return createWithOwnedPath(allocator, io, path);
+    }
+
+    fn createWithOwnedPath(allocator: std.mem.Allocator, io: std.Io, path: ?[]const u8) !*Fonts {
+        errdefer if (path) |value| allocator.free(value);
         const self = try allocator.create(Fonts);
         errdefer allocator.destroy(self);
         self.* = .{ .allocator = allocator, .io = io, .service = try system.Service.create(io, .{ .max_fallback_requests = max_pending }) };
         errdefer self.service.destroy();
-        self.config_path = preferences_file.configPath(allocator, environ, application) catch null;
+        self.config_path = path;
         var initial = preferences_file.load(allocator, io, self.config_path) catch system.Preferences{};
         defer initial.deinit(allocator);
         const id = self.service.request(initial) catch {

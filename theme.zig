@@ -22,6 +22,21 @@ pub const Config = struct {
 };
 
 pub const Palette = Design.Palette;
+pub const Appearance = struct {
+    palette: Palette = .{},
+    dark: bool = true,
+};
+
+// Selected by the application owner thread, shared by every view.
+var appearance: Appearance = .{};
+
+pub fn setAppearance(value: Appearance) void {
+    appearance = value;
+}
+
+pub fn basePalette() *const Palette {
+    return &appearance.palette;
+}
 
 // Rendering is confined to the shared event loop; every view installs its palette.
 pub var colors: Palette = .{};
@@ -39,12 +54,12 @@ pub fn opacityFraction(percent: u32) f32 {
 }
 
 pub fn paletteFor(settings: Config) Palette {
-    var palette: Palette = .{};
+    var palette = appearance.palette;
     inline for (@typeInfo(Palette).@"struct".field_names, 0..) |field_name, index| {
         const percent = switch (comptime @as(std.meta.FieldEnum(Palette), @fromBackingInt(@intCast(index)))) {
             .background => settings.background_opacity,
-            .surface, .raised, .border, .sidebar, .input, .selected, .track, .divider, .destructive, .selected_icon, .slider_thumb => settings.surface_opacity,
-            .text, .muted, .accent, .warning, .danger => settings.foreground_opacity,
+            .surface, .raised, .border, .sidebar, .input, .selected, .track, .divider, .destructive, .selected_icon, .slider_thumb, .input_border, .switch_track => settings.surface_opacity,
+            .text, .muted, .accent, .warning, .danger, .on_accent => settings.foreground_opacity,
         };
         @field(palette, field_name) = @field(palette, field_name).opacity(opacityFraction(percent));
     }
@@ -77,17 +92,18 @@ pub fn install(settings: Config, reduced_motion: bool) void {
     theme.font_title = typography.resolve(theme.font_body, .section);
     theme.font_heading = typography.resolve(theme.font_body, .page);
     theme.font_mono = typography.resolve(theme.font_mono, .mono);
-    theme.dark = true;
+    const base = basePalette();
+    theme.dark = appearance.dark;
     theme.fill = colors.surface;
     theme.fill_hover = colors.raised;
-    theme.fill_press = surfaceColor((Palette{}).background);
+    theme.fill_press = surfaceColor(base.background);
     theme.text = colors.text;
     theme.border = colors.border;
-    theme.focus = surfaceColor((Palette{}).accent);
+    theme.focus = foregroundColor(base.accent);
     theme.text_select = colors.accent;
-    theme.control = .{ .fill = colors.surface, .fill_hover = colors.raised, .fill_press = surfaceColor((Palette{}).background), .text = colors.text, .border = colors.border };
+    theme.control = .{ .fill = colors.surface, .fill_hover = colors.raised, .fill_press = surfaceColor(base.background), .text = colors.text, .border = colors.input_border };
     theme.window = .{ .fill = colors.surface, .text = colors.text, .border = colors.border };
-    theme.highlight = .{ .fill = surfaceColor((Palette{}).accent), .fill_hover = surfaceColor((Palette{}).accent.lerp((Palette{}).text, 0.08)), .fill_press = surfaceColor((Palette{}).accent), .text = foregroundColor((Palette{}).background), .border = surfaceColor((Palette{}).accent) };
-    theme.err = .{ .fill = surfaceColor((Palette{}).danger), .text = foregroundColor((Palette{}).background), .border = surfaceColor((Palette{}).danger) };
+    theme.highlight = .{ .fill = surfaceColor(base.accent), .fill_hover = surfaceColor(base.accent.lerp(base.text, 0.08)), .fill_press = surfaceColor(base.accent), .text = colors.on_accent, .border = surfaceColor(base.accent) };
+    theme.err = .{ .fill = surfaceColor(base.danger), .text = foregroundColor(base.input), .border = surfaceColor(base.danger) };
     dvui.themeSet(theme);
 }
