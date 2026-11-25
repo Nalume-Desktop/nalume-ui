@@ -153,6 +153,133 @@ pub fn button(src: std.builtin.SourceLocation, name: []const u8, config: Button,
     return config.enabled and widget.clicked();
 }
 
+pub const Dialog = struct {
+    pub const Kind = enum { information, warning, failure };
+    pub const Action = struct {
+        label: []const u8,
+        tone: Tone = .neutral,
+        enabled: bool = true,
+        tag: ?[]const u8 = null,
+    };
+    pub const Result = union(enum) { pending, dismissed, action: usize };
+
+    title: []const u8,
+    message: []const u8,
+    kind: Kind = .information,
+    actions: []const Action,
+    id_extra: usize = 0,
+    tag: ?[]const u8 = null,
+};
+
+/// Draw a modal above the current window without consuming space in its layout.
+/// Call after painting the page. The caller owns visibility and action handling.
+pub fn messageDialog(src: std.builtin.SourceLocation, config: Dialog) Dialog.Result {
+    const viewport = dvui.windowRect();
+    const width = @max(1, @min(480, viewport.w - 2 * Design.Space.card));
+    const padding = @min(Design.Space.panel, width / 8);
+    const inner_width = @max(1, width - 2 * padding - 2);
+    const parent = dvui.subwindowCurrentId();
+    const id = dvui.parentGet().extendId(src, config.id_extra);
+    const previous_size = dvui.minSizeGet(id);
+    // Measure first, then center against the current viewport on every frame.
+    const height = @min(viewport.h, if (previous_size) |size| size.h else 0);
+    var rect: dvui.Rect = .{
+        .x = viewport.x + (viewport.w - width) / 2,
+        .y = viewport.y + (viewport.h - height) / 2,
+        .w = width,
+        .h = height,
+    };
+    var dialog = dvui.floatingWindow(src, .{
+        .modal = true,
+        .modal_alpha = 112,
+        .rect = &rect,
+        .resize = .none,
+        .window_avoid = .none,
+    }, .{
+        .id_extra = config.id_extra,
+        .label = .{ .text = config.title },
+        .tag = config.tag,
+        .min_size_content = .width(inner_width),
+        .max_size_content = .width(inner_width),
+        .background = true,
+        .color_fill = .{ .color = C.surface },
+        .color_border = .{ .color = C.border },
+        .color_text = .{ .color = dvui.Color.black }, // FloatingWindow uses this for the scrim.
+        .border = .all(1),
+        .corners = .all(radii.window),
+        .padding = .all(padding),
+        .margin = .{},
+    });
+    // A zero-area DVUI rect still contains its origin, so put it outside the viewport.
+    dialog.dragAreaSet(.{ .x = -1, .y = -1 });
+    var result: Dialog.Result = .pending;
+    defer {
+        dialog.deinit();
+        if (dvui.minSizeGet(id)) |size| {
+            // Wrapping can change the measured height after a viewport resize.
+            if (@min(viewport.h, size.h) != height) dvui.refresh(null, @src(), id);
+        }
+        if (result != .pending) {
+            dvui.focusSubwindow(parent, null);
+            dvui.refresh(null, @src(), null);
+        }
+    }
+
+    const color = switch (config.kind) {
+        .information => C.text,
+        .warning => C.warning,
+        .failure => C.danger,
+    };
+    text(@src(), config.title, color, .{ .font = Theme.font(.section), .margin = .{}, .expand = .horizontal });
+    {
+        var body = dvui.textLayout(@src(), .{ .process_events_in_deinit = false }, .{
+            .expand = .horizontal,
+            .font = Theme.font(.body),
+            .color_text = .{ .color = C.text },
+            .padding = .{},
+            .margin = .{ .y = Design.Space.small, .h = Design.Space.card },
+        });
+        defer body.deinit();
+        body.addText(config.message, .{});
+    }
+
+    const horizontal = inner_width >= 400 or config.actions.len <= 1;
+    {
+        var actions = dvui.box(@src(), .{ .dir = if (horizontal) .horizontal else .vertical }, .{
+            .gravity_x = 1,
+            .expand = if (horizontal) .none else .horizontal,
+            .padding = .{},
+            .margin = .{},
+        });
+        defer actions.deinit();
+        const first_frame = dvui.firstFrame(dialog.data().id);
+        var focused = false;
+        for (config.actions, 0..) |item, index| {
+            var data: dvui.WidgetData = undefined;
+            const clicked = button(@src(), item.label, .{ .tone = item.tone, .enabled = item.enabled }, .{
+                .id_extra = index,
+                .data_out = &data,
+                .tag = item.tag,
+                .expand = if (horizontal) .none else .horizontal,
+                .margin = if (index == 0) .{} else if (horizontal) .{ .x = Design.Space.small } else .{ .y = Design.Space.small },
+            });
+            if (first_frame and item.enabled and !focused) {
+                dvui.focusWidget(data.id, null, null);
+                focused = true;
+            }
+            if (clicked) result = .{ .action = index };
+        }
+    }
+    if (dvui.focusedSubwindowId() == dialog.data().id) {
+        for (dvui.events()) |*event| {
+            if (event.handled or event.evt != .key or event.evt.key.action != .down or event.evt.key.code != .escape) continue;
+            event.handle(@src(), dialog.data());
+            result = .dismissed;
+        }
+    }
+    return result;
+}
+
 pub fn switchRow(src: std.builtin.SourceLocation, label: []const u8, current: bool, enabled: bool, opts: dvui.Options) ?bool {
     return switchRowWithDetail(src, label, null, current, enabled, opts);
 }
@@ -405,6 +532,63 @@ pub fn deviceRow(src: std.builtin.SourceLocation, id: usize, name: []const u8, d
     }
     widget.drawFocus();
     return enabled and widget.clicked();
+}
+
+const DialogFrameHarness = struct {
+    var active: *DialogFrameHarness = undefined;
+    message: []const u8 = "Unable to read the configuration.",
+
+    fn frame() !dvui.App.Result {
+        Theme.install(.{}, true);
+        _ = messageDialog(@src(), .{
+            .title = "Configuration error",
+            .message = active.message,
+            .actions = &.{.{ .label = "Close" }},
+            .tag = "shared-message-dialog",
+        });
+        return .ok;
+    }
+
+    fn expectCentered() !dvui.Rect.Physical {
+        const tag = try dvui.testing.tagGet("shared-message-dialog");
+        try std.testing.expect(tag.visible);
+        const expected = dvui.windowRectPixels().center();
+        const actual = tag.rect.center();
+        try std.testing.expectApproxEqAbs(expected.x, actual.x, 1);
+        try std.testing.expectApproxEqAbs(expected.y, actual.y, 1);
+        return tag.rect;
+    }
+};
+
+test "shared message dialog remains centered and cannot be dragged" {
+    if (dvui.Backend.kind != .testing) return error.SkipZigTest;
+    var t = try dvui.testing.init(.{ .window_size = .{ .w = 640, .h = 480 } });
+    defer t.deinit();
+    var harness: DialogFrameHarness = .{};
+    DialogFrameHarness.active = &harness;
+    try dvui.testing.settle(DialogFrameHarness.frame);
+    const initial = try DialogFrameHarness.expectCentered();
+
+    // Press in the dialog's top padding away from its controls and sizing corners.
+    const window = dvui.currentWindow();
+    const start: dvui.Point.Physical = .{ .x = initial.center().x, .y = initial.y + 16 };
+    _ = try window.addEventMouseMotion(.{ .pt = start });
+    _ = try window.addEventMouseButton(.left, .press);
+    _ = try dvui.testing.step(DialogFrameHarness.frame);
+    try std.testing.expect(window.capture == null);
+    _ = try window.addEventMouseMotion(.{ .pt = .{ .x = start.x + 64, .y = start.y + 48 } });
+    _ = try dvui.testing.step(DialogFrameHarness.frame);
+    try std.testing.expectEqual(initial, try DialogFrameHarness.expectCentered());
+    _ = try window.addEventMouseButton(.left, .release);
+
+    harness.message = "Unable to read the configuration from storage. Check that the file exists and that its contents are valid, then try again.";
+    t.backend.size = .{ .w = 320, .h = 360 };
+    t.backend.size_pixels = .{ .w = 640, .h = 720 };
+    _ = try dvui.testing.step(DialogFrameHarness.frame);
+    try dvui.testing.settle(DialogFrameHarness.frame);
+    const resized = try DialogFrameHarness.expectCentered();
+    try std.testing.expect(resized.w < initial.w);
+    try std.testing.expect(resized.h > initial.h);
 }
 
 const MenuFrameHarness = struct {
