@@ -3,6 +3,7 @@ const std = @import("std");
 const dvui = @import("dvui");
 const Design = @import("design.zig");
 const Theme = @import("theme.zig");
+const Input = @import("text_entry.zig");
 const C = &Theme.colors;
 const radii = &Theme.radii;
 
@@ -89,8 +90,18 @@ pub fn disclosure(src: std.builtin.SourceLocation, label: []const u8, expanded: 
     return value;
 }
 
-pub fn numberEntry(src: std.builtin.SourceLocation, comptime T: type, init_opts: dvui.TextEntryNumberInitOptions(T), opts: dvui.Options) dvui.TextEntryNumberResult(T) {
-    return dvui.textEntryNumber(src, T, init_opts, inputOptions(opts));
+pub const TextEntryState = Input.State;
+pub const TextEntryOptions = Input.Options;
+pub const TextEntryResult = Input.Result;
+
+pub fn textEntry(src: std.builtin.SourceLocation, init_opts: TextEntryOptions, opts: dvui.Options) TextEntryResult {
+    return Input.textEntry(src, init_opts, inputOptions(opts));
+}
+
+pub const NumberEntryOptions = Input.NumberOptions;
+
+pub fn numberEntry(src: std.builtin.SourceLocation, comptime T: type, init_opts: NumberEntryOptions(T), opts: dvui.Options) dvui.TextEntryNumberResult(T) {
+    return Input.numberEntry(src, T, init_opts, inputOptions(opts));
 }
 
 pub const Tab = struct {
