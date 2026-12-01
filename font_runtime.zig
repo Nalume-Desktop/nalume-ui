@@ -41,9 +41,7 @@ const Registry = struct {
         for (0..max_slots) |slot_index| {
             const slot: system.Slot = @fromBackingInt(@intCast(slot_index));
             const alias = if (slot.role() == .body) body else mono;
-            // DVUI validates faces through M metrics. Keep the original
-            // startup behavior for a primary without those metrics.
-            const primary = if (base.primary(slot).candidate.covers('M')) source(base.primary(slot), slot, alias, id) else continue;
+            const primary = source(base.primary(slot), slot, alias, id);
             if (!present(buffer[0..at], primary)) {
                 buffer[at] = primary;
                 at += 1;
