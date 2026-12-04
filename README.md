@@ -32,6 +32,23 @@ Add a path dependency named `nalume_ui` pointing to this repository and import `
 
 When importing DVUI directly too, pass exactly the same explicit options to that dependency so Zig shares one DVUI module instance. Use backend=testing and native-types=true when a consumer also requires native backend types in its tests.
 
+### Session appearance invalidation
+
+Import the `appearance_bus` module with `ui_dependency.module("appearance_bus")`. It uses the sibling `libdbus` wrapper and the system `dbus-1` development package. A settings writer calls `try appearance_bus.publish(io)` after committing shared appearance. This opens a private session-bus connection, emits the argument-free `org.nalume.Settings1.AppearanceChanged` signal at `/org/nalume/Settings1`, flushes, and closes. The committed file remains authoritative if notification delivery fails.
+
+In the shell or another Wayland client, load the shared appearance on the UI thread during startup. Once the event-loop waker is ready, create a subscriber:
+
+```zig
+self.subscriber = try appearance_bus.Subscriber.create(gpa, io, .{
+    .context = self,
+    .notify = wakeForAppearance,
+});
+```
+
+The callback takes a `*anyopaque` context and returns `void`. Have it call the thread-safe event-loop waker. Before rendering, call `subscriber.takeChanged()`. When true, reload shared appearance, update metrics, and request redraw for affected views. Match registration and every reconnect trigger the same catch-up. Bus downtime does not prevent startup. Call `subscriber.destroy()` before destroying the waker or callback context.
+
+Run `zig build test-appearance-bus` for the private session-bus test.
+
 ## Existing regression tests
 
 Run from this repository:

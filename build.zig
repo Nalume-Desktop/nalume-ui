@@ -23,6 +23,25 @@ pub fn build(b: *std.Build) void {
             .{ .name = "system_fonts", .module = b.dependency("system_fonts", .{ .target = target, .optimize = optimize }).module("system_fonts") },
         },
     });
+    // Only the appearance notification module needs the native session bus.
+    const bus = b.addModule("appearance_bus", .{
+        .root_source_file = b.path("appearance_bus.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "libdbus", .module = b.dependency("libdbus", .{ .target = target, .optimize = optimize }).module("libdbus") }},
+    });
+    const bus_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("appearance_bus_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "appearance_bus", .module = bus }},
+    }) });
+    // A stable, private socket address lets the test stop and replace the broker.
+    const run_bus_tests = b.addSystemCommand(&.{
+        "sh", "-c", "export DBUS_SESSION_BUS_ADDRESS=unix:abstract=nalume-appearance-test-$$; exec \"$@\"", "test-appearance-bus",
+    });
+    run_bus_tests.addArtifactArg(bus_tests);
+    b.step("test-appearance-bus", "Test appearance invalidation on a private session bus").dependOn(&run_bus_tests.step);
     const options = b.addOptions();
     options.addOption(bool, "native_types", backend == .wayland or native_types);
     module.addOptions("nalume_ui_options", options);

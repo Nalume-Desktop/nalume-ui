@@ -29,7 +29,52 @@ const Document = struct {
     mode: enum { dark, light },
     colors: std.json.ArrayHashMap([]const u8),
 };
-const Selection = struct { schema: u32 = 1, theme: []const u8 };
+// New fields are optional additions to schema 1. A selection-only file still
+// inherits metrics from the shell's old settings until the first shared commit.
+const Selection = struct {
+    schema: u32 = 1,
+    theme: []const u8,
+    accent: ?u24 = null,
+    metrics: ?Metrics = null,
+};
+
+/// Application-wide appearance controls. The defaults match the legacy shell.
+pub const Metrics = struct {
+    opacity: u32 = 96,
+    background_opacity: u32 = 100,
+    surface_opacity: u32 = 100,
+    foreground_opacity: u32 = 100,
+    window_corner_radius: u32 = 16,
+    surface_corner_radius: u32 = 16,
+    control_corner_radius: u32 = 8,
+    popup_corner_radius: u32 = 16,
+    tooltip_corner_radius: u32 = 12,
+    animation_enabled: bool = true,
+
+    pub fn themeConfig(self: Metrics) Theme.Config {
+        var config: Theme.Config = .{};
+        inline for (@typeInfo(Metrics).@"struct".field_names) |name| {
+            if (@hasField(Theme.Config, name)) @field(config, name) = @field(self, name);
+        }
+        return config;
+    }
+
+    pub fn validate(self: Metrics) !void {
+        inline for (.{ self.opacity, self.background_opacity, self.surface_opacity, self.foreground_opacity }) |value| {
+            if (value > 100) return error.InvalidAppearanceOpacity;
+        }
+        inline for (.{ self.window_corner_radius, self.surface_corner_radius, self.control_corner_radius, self.popup_corner_radius, self.tooltip_corner_radius }) |value| {
+            if (value > 128) return error.InvalidAppearanceRadius;
+        }
+    }
+};
+
+pub const Settings = struct {
+    theme: []const u8 = default_id,
+    /// RGB packed as 0xRRGGBB. Null uses the selected preset's accent.
+    accent: ?u24 = null,
+    metrics: Metrics = .{},
+};
 
 pub const Entry = struct {
     id: []const u8,
@@ -43,7 +88,25 @@ pub const Catalog = struct {
     entries: []const Entry,
     names: []const []const u8,
     selected: usize,
-    invalid_selection: bool,
+    status: Status = .valid,
+    malformed_bytes: ?[]const u8 = null,
+    settings: Settings = .{},
+
+    pub const Status = enum { valid, missing_preset, malformed, unsupported, unavailable };
+
+    pub fn appearance(self: Catalog) Theme.Appearance {
+        return self.entries[self.selected].appearance.withAccent(self.settings.accent);
+    }
+
+    /// On live reload a missing preset leaves the caller's palette in place.
+    /// Its valid metrics still apply. At startup the built-in palette is used.
+    pub fn resolvedAppearance(self: Catalog, startup: bool) !?Theme.Appearance {
+        return switch (self.status) {
+            .valid => self.appearance(),
+            .missing_preset => if (startup) self.appearance() else null,
+            .malformed, .unsupported, .unavailable => error.InvalidThemeSelection,
+        };
+    }
 
     pub fn deinit(self: *Catalog) void {
         self.arena.deinit();
@@ -109,25 +172,138 @@ pub fn initialize(io: std.Io, root: std.Io.Dir) !void {
     }
 }
 
-pub fn save(a: Allocator, io: std.Io, root_path: []const u8, id: []const u8) !void {
-    if (!validId(id)) return error.InvalidThemeId;
+/// Replace the shared settings in one atomic file action. For a user editing
+/// an existing snapshot, use commitChanged to preserve unrelated newer edits.
+pub fn commit(a: Allocator, io: std.Io, root_path: []const u8, settings: Settings) !void {
     var root = try std.Io.Dir.cwd().openDir(io, root_path, .{});
     defer root.close(io);
-    const bytes = try std.json.Stringify.valueAlloc(a, Selection{ .theme = id }, .{ .whitespace = .indent_2 });
+    const lock = try root.openFile(io, ".", .{ .lock = .exclusive });
+    defer lock.close(io);
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    _ = try readSelection(arena.allocator(), io, root, null);
+    try writeSettings(a, io, root, settings);
+}
+
+fn writeSettings(a: Allocator, io: std.Io, root: std.Io.Dir, settings: Settings) !void {
+    if (!validId(settings.theme)) return error.InvalidThemeId;
+    try settings.metrics.validate();
+    const document: Selection = .{ .theme = settings.theme, .accent = settings.accent, .metrics = settings.metrics };
+    const bytes = try std.json.Stringify.valueAlloc(a, document, .{ .whitespace = .indent_2 });
     defer a.free(bytes);
     try writeAtomic(root, io, "theme.json", bytes, true);
 }
 
-fn loadSelection(a: Allocator, io: std.Io, root: std.Io.Dir) ![]const u8 {
-    const bytes = root.readFileAlloc(io, "theme.json", a, .limited(max_size)) catch |err| switch (err) {
-        error.FileNotFound => return default_id,
+/// Merge user-changed fields with the current disk state under a lock on the
+/// stable parent directory. Renaming the settings file cannot invalidate it.
+pub fn commitChanged(a: Allocator, io: std.Io, root_path: []const u8, base: Settings, draft: Settings) !void {
+    var root = try std.Io.Dir.cwd().openDir(io, root_path, .{});
+    defer root.close(io);
+    const lock = try root.openFile(io, ".", .{ .lock = .exclusive });
+    defer lock.close(io);
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    var current = try loadSettings(arena.allocator(), io, root, null);
+    if (!std.mem.eql(u8, base.theme, draft.theme)) current.theme = draft.theme;
+    if (base.accent != draft.accent) current.accent = draft.accent;
+    inline for (@typeInfo(Metrics).@"struct".field_names) |name| {
+        if (@field(base.metrics, name) != @field(draft.metrics, name))
+            @field(current.metrics, name) = @field(draft.metrics, name);
+    }
+    try writeSettings(a, io, root, current);
+}
+
+/// Before the bar drops its legacy keys, persist the imported values once. A
+/// concurrent appearance editor takes this same lock and a complete settings
+/// file always wins, even if the old bar file contains invalid values.
+pub fn migrateLegacyMetrics(a: Allocator, io: std.Io, root: std.Io.Dir) !void {
+    const lock = try root.openFile(io, ".", .{ .lock = .exclusive });
+    defer lock.close(io);
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const selection = try readSelection(arena.allocator(), io, root, null);
+    if (selection.metrics != null) return;
+    const metrics = try legacyMetrics(arena.allocator(), io, root) orelse return;
+    try writeSettings(a, io, root, .{
+        .theme = selection.theme,
+        .accent = selection.accent,
+        .metrics = metrics,
+    });
+}
+
+/// This operation is only for an explicit recovery action in the editor. A
+/// stale button must never reset someone else's repair (or another bad file).
+pub fn recoverMalformed(a: Allocator, io: std.Io, root: std.Io.Dir, observed: *const Catalog) !void {
+    if (observed.status != .malformed) return error.RecoveryUnavailable;
+    const original = observed.malformed_bytes orelse return error.RecoveryUnavailable;
+    const lock = try root.openFile(io, ".", .{ .lock = .exclusive });
+    defer lock.close(io);
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    var current: ?[]const u8 = null;
+    if (readSelection(arena.allocator(), io, root, &current)) |_| {
+        return error.AppearanceChanged;
+    } else |err| switch (err) {
+        error.MalformedSharedSettings => if (!std.mem.eql(u8, current.?, original)) return error.AppearanceChanged,
+        else => return err,
+    }
+    try writeSettings(a, io, root, .{});
+}
+
+fn legacyMetrics(a: Allocator, io: std.Io, root: std.Io.Dir) !?Metrics {
+    const bytes = root.readFileAlloc(io, "zushell/settings.json", a, .limited(max_size)) catch |err| switch (err) {
+        error.FileNotFound => return null,
         else => return err,
     };
     defer a.free(bytes);
-    const doc = try std.json.parseFromSlice(Selection, a, bytes, .{ .ignore_unknown_fields = true });
+    const Legacy = struct { schema: u32, settings: Metrics };
+    const doc = try std.json.parseFromSlice(Legacy, a, bytes, .{ .ignore_unknown_fields = true });
     defer doc.deinit();
-    if (doc.value.schema != 1 or !validId(doc.value.theme)) return error.InvalidThemeSelection;
-    return a.dupe(u8, doc.value.theme);
+    if (doc.value.schema != 1) return error.UnsupportedLegacySettingsSchema;
+    try doc.value.settings.validate();
+    return doc.value.settings;
+}
+
+// Inspect the schema before decoding any schema-1 fields: future formats may
+// remove or change their types. Only a failure decoding the current document
+// is recoverable. Filesystem and legacy-import errors pass through separately.
+fn parseSelection(arena: Allocator, bytes: []const u8) !Selection {
+    const value = std.json.parseFromSliceLeaky(std.json.Value, arena, bytes, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return error.MalformedSharedSettings,
+    };
+    if (value != .object) return error.MalformedSharedSettings;
+    if (value.object.get("schema")) |schema| switch (schema) {
+        .integer => |n| if (n != 1) return error.UnsupportedSharedSettingsSchema,
+        .number_string => return error.UnsupportedSharedSettingsSchema,
+        else => return error.MalformedSharedSettings,
+    };
+    const selection = std.json.parseFromValueLeaky(Selection, arena, value, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return error.MalformedSharedSettings,
+    };
+    if (!validId(selection.theme)) return error.MalformedSharedSettings;
+    if (selection.metrics) |metrics| metrics.validate() catch return error.MalformedSharedSettings;
+    return selection;
+}
+
+fn readSelection(arena: Allocator, io: std.Io, root: std.Io.Dir, malformed: ?*?[]const u8) !Selection {
+    const bytes = root.readFileAlloc(io, "theme.json", arena, .limited(max_size)) catch |err| switch (err) {
+        error.FileNotFound => return .{ .theme = default_id },
+        else => return err,
+    };
+    return parseSelection(arena, bytes) catch |err| {
+        if (err == error.MalformedSharedSettings) {
+            if (malformed) |out| out.* = bytes;
+        }
+        return err;
+    };
+}
+
+fn loadSettings(arena: Allocator, io: std.Io, root: std.Io.Dir, malformed: ?*?[]const u8) !Settings {
+    const selection = try readSelection(arena, io, root, malformed);
+    const metrics = selection.metrics orelse try legacyMetrics(arena, io, root) orelse Metrics{};
+    return .{ .theme = selection.theme, .accent = selection.accent, .metrics = metrics };
 }
 
 pub fn load(gpa: Allocator, io: std.Io, root: std.Io.Dir) !Catalog {
@@ -136,17 +312,19 @@ pub fn load(gpa: Allocator, io: std.Io, root: std.Io.Dir) !Catalog {
         .entries = &.{},
         .names = &.{},
         .selected = 0,
-        .invalid_selection = false,
     };
     errdefer catalog.deinit();
     const a = catalog.arena.allocator();
-    const id = loadSelection(a, io, root) catch |err| switch (err) {
-        error.OutOfMemory => return err,
-        else => blk: {
-            catalog.invalid_selection = true;
-            break :blk default_id;
-        },
+    catalog.settings = loadSettings(a, io, root, &catalog.malformed_bytes) catch |err| blk: {
+        catalog.status = switch (err) {
+            error.OutOfMemory => return err,
+            error.MalformedSharedSettings => .malformed,
+            error.UnsupportedSharedSettingsSchema => .unsupported,
+            else => .unavailable,
+        };
+        break :blk .{};
     };
+    const id = catalog.settings.theme;
     var entries: std.ArrayList(Entry) = .empty;
     if (root.openDir(io, "themes", .{ .iterate = true })) |opened| {
         var dir = opened;
@@ -158,12 +336,16 @@ pub fn load(gpa: Allocator, io: std.Io, root: std.Io.Dir) !Catalog {
             if (!validId(stem)) continue;
             const bytes = dir.readFileAlloc(io, file.name, gpa, .limited(max_size)) catch |err| switch (err) {
                 error.OutOfMemory => return err,
-                else => continue,
+                else => {
+                    if (catalog.status == .valid and std.mem.eql(u8, stem, id)) catalog.status = .missing_preset;
+                    continue;
+                },
             };
             defer gpa.free(bytes);
             var entry = parse(a, "", bytes) catch |err| switch (err) {
                 error.OutOfMemory => return err,
                 else => {
+                    if (catalog.status == .valid and std.mem.eql(u8, stem, id)) catalog.status = .missing_preset;
                     std.log.warn("Ignoring invalid theme {s}: {s}", .{ stem, @errorName(err) });
                     continue;
                 },
@@ -185,7 +367,7 @@ pub fn load(gpa: Allocator, io: std.Io, root: std.Io.Dir) !Catalog {
         name.* = entry.name;
         if (std.mem.eql(u8, entry.id, id)) catalog.selected = i;
     }
-    if (!std.mem.eql(u8, id, entries.items[catalog.selected].id)) catalog.invalid_selection = true;
+    if (catalog.status == .valid and !std.mem.eql(u8, id, entries.items[catalog.selected].id)) catalog.status = .missing_preset;
     catalog.names = names;
     return catalog;
 }
@@ -201,6 +383,8 @@ test "theme presets initialize once and selection survives reload" {
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
+    try migrateLegacyMetrics(a, io, tmp.dir);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "theme.json", .{}));
     try initialize(io, tmp.dir);
     var initial = try load(a, io, tmp.dir);
     defer initial.deinit();
@@ -209,7 +393,7 @@ test "theme presets initialize once and selection survives reload" {
 
     const path = try tmp.dir.realPathFileAlloc(io, ".", a);
     defer a.free(path);
-    try save(a, io, path, "warm-light");
+    try commitChanged(a, io, path, initial.settings, .{ .theme = "warm-light", .metrics = .{ .opacity = 45 } });
     var reopened = try load(a, io, tmp.dir);
     defer reopened.deinit();
     try std.testing.expectEqualStrings("warm-light", reopened.entries[reopened.selected].id);
@@ -220,9 +404,10 @@ test "theme presets initialize once and selection survives reload" {
     var missing = try load(a, io, tmp.dir);
     defer missing.deinit();
     try std.testing.expectEqual(@as(usize, 4), missing.entries.len);
-    try std.testing.expect(missing.invalid_selection);
+    try std.testing.expectEqual(.missing_preset, missing.status);
     try std.testing.expectEqualStrings(default_id, missing.entries[missing.selected].id);
-    try std.testing.expectEqualStrings("warm-light", try loadSelection(missing.arena.allocator(), io, tmp.dir));
+    try std.testing.expectEqualStrings("warm-light", missing.settings.theme);
+    try std.testing.expectEqual(@as(u32, 45), missing.settings.metrics.opacity);
 }
 
 test "preset upgrade adds charcoal to an existing catalog once" {
@@ -249,4 +434,176 @@ test "preset upgrade adds charcoal to an existing catalog once" {
     try tmp.dir.deleteFile(io, "themes/charcoal.json");
     try initialize(io, tmp.dir);
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "themes/charcoal.json", .{}));
+}
+
+test "legacy selection and shell metrics survive migration; custom presets and shell files stay intact" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "zushell");
+    const legacy =
+        \\{"schema":1,"settings":{"opacity":76,"bar_corner_radius":55,"window_corner_radius":31,"animation_enabled":false}}
+    ;
+    const selection =
+        \\{"schema":1,"theme":"custom"}
+    ;
+    try createMissing(tmp.dir, io, "zushell/settings.json", legacy);
+    try createMissing(tmp.dir, io, "theme.json", selection);
+    try initialize(io, tmp.dir);
+    const preset = @embedFile("themes/warm-light.json");
+    try createMissing(tmp.dir, io, "themes/custom.json", preset);
+
+    var first = try load(a, io, tmp.dir);
+    defer first.deinit();
+    try std.testing.expectEqual(.valid, first.status);
+    try std.testing.expectEqualStrings("custom", first.settings.theme);
+    try std.testing.expectEqual(@as(u32, 76), first.settings.metrics.opacity);
+    try std.testing.expect(!first.settings.metrics.animation_enabled);
+    try std.testing.expectEqual(@as(u32, 31), first.settings.metrics.themeConfig().window_corner_radius);
+    try std.testing.expectEqual((Theme.Config{}).bar_corner_radius, first.settings.metrics.themeConfig().bar_corner_radius);
+    try expectFile(tmp.dir, "theme.json", selection);
+
+    const path = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(path);
+    var draft = first.settings;
+    draft.accent = 0xFFFFFF;
+    draft.metrics.surface_opacity = 54;
+    try commitChanged(a, io, path, first.settings, draft);
+    var reopened = try load(a, io, tmp.dir);
+    defer reopened.deinit();
+    try std.testing.expectEqualDeep(draft, reopened.settings);
+    try std.testing.expect(!reopened.appearance().dark);
+    try std.testing.expectEqual(@as(u8, 255), reopened.appearance().palette.accent.b);
+    try std.testing.expectEqual(@as(u8, 0), reopened.appearance().palette.on_accent.r);
+    try std.testing.expectEqual(@as(u8, 0x28), reopened.entries[reopened.selected].appearance.palette.accent.r);
+    try expectFile(tmp.dir, "themes/custom.json", preset);
+    try expectFile(tmp.dir, "zushell/settings.json", legacy);
+    // A legacy shell writing its own settings cannot override committed metrics.
+    try tmp.dir.writeFile(io, .{ .sub_path = "zushell/settings.json", .data = "{}" });
+    var next = try load(a, io, tmp.dir);
+    defer next.deinit();
+    try std.testing.expectEqualDeep(draft, next.settings);
+}
+
+test "stale drafts merge independently across preset, accent, radius and motion actions" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try initialize(io, tmp.dir);
+    const path = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(path);
+    const base: Settings = .{};
+    var color = base;
+    color.accent = 0x020304;
+    color.metrics.popup_corner_radius = 21;
+    try commitChanged(a, io, path, base, color);
+    try commitChanged(a, io, path, base, .{ .theme = "slate" });
+    var motion = base;
+    motion.metrics.animation_enabled = false;
+    try commitChanged(a, io, path, base, motion);
+    var merged = try load(a, io, tmp.dir);
+    defer merged.deinit();
+    try std.testing.expectEqualStrings("slate", merged.settings.theme);
+    try std.testing.expectEqual(color.accent, merged.settings.accent);
+    try std.testing.expectEqual(@as(u32, 21), merged.settings.metrics.popup_corner_radius);
+    try std.testing.expect(!merged.settings.metrics.animation_enabled);
+    const custom = merged.appearance().palette;
+    try std.testing.expectEqual(@as(u8, 2), custom.accent.r);
+    try std.testing.expectEqual(@as(u8, 3), custom.accent.g);
+    try std.testing.expectEqual(@as(u8, 4), custom.accent.b);
+    try std.testing.expectEqual(@as(u8, 255), custom.on_accent.r);
+    var reset = merged.settings;
+    reset.accent = null;
+    try commitChanged(a, io, path, merged.settings, reset);
+    var restored = try load(a, io, tmp.dir);
+    defer restored.deinit();
+    try std.testing.expectEqualDeep(restored.entries[restored.selected].appearance, restored.appearance());
+}
+
+test "invalid edits and unreadable shared settings preserve the last stored bytes" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const original =
+        \\{"schema":1,"theme":"pine"}
+    ;
+    try createMissing(tmp.dir, io, "theme.json", original);
+    const path = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(path);
+    try std.testing.expectError(error.InvalidAppearanceOpacity, commitChanged(a, io, path, .{}, .{ .metrics = .{ .foreground_opacity = 101 } }));
+    try std.testing.expectError(error.InvalidAppearanceRadius, commit(a, io, path, .{ .metrics = .{ .tooltip_corner_radius = 129 } }));
+    try std.testing.expectError(error.InvalidThemeId, commitChanged(a, io, path, .{}, .{ .theme = "../preset" }));
+    try expectFile(tmp.dir, "theme.json", original);
+    const future =
+        \\{"schema":2,"theme":"pine"}
+    ;
+    try tmp.dir.writeFile(io, .{ .sub_path = "theme.json", .data = future });
+    var invalid = try load(a, io, tmp.dir);
+    defer invalid.deinit();
+    try std.testing.expectEqual(.unsupported, invalid.status);
+    try std.testing.expectError(error.UnsupportedSharedSettingsSchema, commitChanged(a, io, path, .{}, .{ .accent = 0 }));
+    try expectFile(tmp.dir, "theme.json", future);
+}
+
+test "explicit recovery is limited to the observed malformed shared document" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(path);
+    const broken = "{\"schema\":1,\"theme\":{},\"metrics\":17}";
+    try tmp.dir.writeFile(io, .{ .sub_path = "theme.json", .data = broken });
+    var observed = try load(a, io, tmp.dir);
+    defer observed.deinit();
+    try std.testing.expectEqual(.malformed, observed.status);
+    try std.testing.expectError(error.MalformedSharedSettings, commitChanged(a, io, path, .{}, .{ .accent = 1 }));
+    try std.testing.expectError(error.MalformedSharedSettings, migrateLegacyMetrics(a, io, tmp.dir));
+    try expectFile(tmp.dir, "theme.json", broken);
+
+    const repaired = "{\"schema\":1,\"theme\":\"custom\",\"metrics\":{\"opacity\":31}}";
+    try tmp.dir.writeFile(io, .{ .sub_path = "theme.json", .data = repaired });
+    try std.testing.expectError(error.AppearanceChanged, recoverMalformed(a, io, tmp.dir, &observed));
+    try expectFile(tmp.dir, "theme.json", repaired);
+    try tmp.dir.writeFile(io, .{ .sub_path = "theme.json", .data = "{" });
+    try std.testing.expectError(error.AppearanceChanged, recoverMalformed(a, io, tmp.dir, &observed));
+    try expectFile(tmp.dir, "theme.json", "{");
+
+    const future = "{\"theme\":{},\"metrics\":false,\"schema\":12}";
+    try tmp.dir.writeFile(io, .{ .sub_path = "theme.json", .data = future });
+    try std.testing.expectError(error.UnsupportedSharedSettingsSchema, recoverMalformed(a, io, tmp.dir, &observed));
+    var unsupported = try load(a, io, tmp.dir);
+    defer unsupported.deinit();
+    try std.testing.expectEqual(.unsupported, unsupported.status);
+    try std.testing.expectError(error.RecoveryUnavailable, recoverMalformed(a, io, tmp.dir, &unsupported));
+    try expectFile(tmp.dir, "theme.json", future);
+
+    try tmp.dir.writeFile(io, .{ .sub_path = "theme.json", .data = broken });
+    try recoverMalformed(a, io, tmp.dir, &observed);
+    var restored = try load(a, io, tmp.dir);
+    defer restored.deinit();
+    try std.testing.expectEqual(.valid, restored.status);
+    try std.testing.expectEqualDeep(Settings{}, restored.settings);
+    try std.testing.expectError(error.AppearanceChanged, recoverMalformed(a, io, tmp.dir, &observed));
+}
+
+test "selection read failures never offer destructive recovery" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "theme.json", .default_dir);
+    var unreadable = try load(a, io, tmp.dir);
+    defer unreadable.deinit();
+    try std.testing.expectEqual(.unavailable, unreadable.status);
+    try std.testing.expectError(error.RecoveryUnavailable, recoverMalformed(a, io, tmp.dir, &unreadable));
+}
+
+fn expectFile(dir: std.Io.Dir, path: []const u8, expected: []const u8) !void {
+    const bytes = try dir.readFileAlloc(std.testing.io, path, std.testing.allocator, .limited(max_size));
+    defer std.testing.allocator.free(bytes);
+    try std.testing.expectEqualStrings(expected, bytes);
 }

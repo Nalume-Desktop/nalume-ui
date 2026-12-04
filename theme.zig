@@ -25,6 +25,28 @@ pub const Palette = Design.Palette;
 pub const Appearance = struct {
     palette: Palette = .{},
     dark: bool = true,
+
+    /// Keep the preset's label color if it stays legible on the custom accent.
+    pub fn withAccent(self: Appearance, accent: ?u24) Appearance {
+        const rgb = accent orelse return self;
+        var result = self;
+        result.palette.accent = .{ .r = @truncate(rgb >> 16), .g = @truncate(rgb >> 8), .b = @truncate(rgb) };
+        const fill = luminance(result.palette.accent);
+        const label = luminance(result.palette.on_accent);
+        if ((@max(fill, label) + 0.05) / (@min(fill, label) + 0.05) < 4.5) {
+            result.palette.on_accent = if ((fill + 0.05) / 0.05 >= 1.05 / (fill + 0.05)) .black else .white;
+        }
+        return result;
+    }
+
+    fn luminance(color: dvui.Color) f32 {
+        return 0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b);
+    }
+
+    fn linear(byte: u8) f32 {
+        const c = @as(f32, @floatFromInt(byte)) / 255;
+        return if (c <= 0.04045) c / 12.92 else std.math.pow(f32, (c + 0.055) / 1.055, 2.4);
+    }
 };
 
 // Selected by the application owner thread, shared by every view.
