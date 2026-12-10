@@ -7,13 +7,9 @@ pub const theme = @import("theme.zig");
 pub const theme_store = @import("theme_store.zig");
 pub const config_paths = @import("config_paths.zig");
 pub const fonts = @import("font_runtime.zig");
-
 pub const typography = @import("typography.zig");
 
-/// Legacy pixel sizing for applications not yet migrated to semantic roles.
-pub fn desktopFont(pixels: f32) @import("dvui").Font {
-    return typography.sized(@import("dvui").Font.theme(.body), pixels);
-}
+const text_entry = @import("text_entry.zig");
 
 test {
     _ = components;
@@ -23,5 +19,6 @@ test {
     _ = theme_store;
     _ = config_paths;
     _ = typography;
+    _ = text_entry;
     if (@import("nalume_ui_options").native_types) _ = fonts;
 }

@@ -64,7 +64,15 @@ pub fn basePalette() *const Palette {
 pub var colors: Palette = .{};
 var surface_opacity: f32 = 1;
 pub var foreground_opacity: f32 = 1;
-pub const LayerRadii = struct { bar: f32 = 10, window: f32 = 16, surface: f32 = 12, control: f32 = 8, popup: f32 = 16, tooltip: f32 = 12 };
+const default_config: Config = .{};
+pub const LayerRadii = struct {
+    bar: f32 = default_config.bar_corner_radius,
+    window: f32 = default_config.window_corner_radius,
+    surface: f32 = default_config.surface_corner_radius,
+    control: f32 = default_config.control_corner_radius,
+    popup: f32 = default_config.popup_corner_radius,
+    tooltip: f32 = default_config.tooltip_corner_radius,
+};
 pub var radii: LayerRadii = .{};
 
 pub fn radius(value: u32) f32 {

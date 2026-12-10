@@ -29,8 +29,7 @@ const Document = struct {
     mode: enum { dark, light },
     colors: std.json.ArrayHashMap([]const u8),
 };
-// New fields are optional additions to schema 1. A selection-only file still
-// inherits metrics from the shell's old settings until the first shared commit.
+// New fields are optional additions to schema 1.
 const Selection = struct {
     schema: u32 = 1,
     theme: []const u8,
@@ -38,17 +37,19 @@ const Selection = struct {
     metrics: ?Metrics = null,
 };
 
-/// Application-wide appearance controls. The defaults match the legacy shell.
+/// Application-wide appearance controls.
 pub const Metrics = struct {
-    opacity: u32 = 96,
-    background_opacity: u32 = 100,
-    surface_opacity: u32 = 100,
-    foreground_opacity: u32 = 100,
-    window_corner_radius: u32 = 16,
-    surface_corner_radius: u32 = 16,
-    control_corner_radius: u32 = 8,
-    popup_corner_radius: u32 = 16,
-    tooltip_corner_radius: u32 = 12,
+    const defaults: Theme.Config = .{};
+
+    opacity: u32 = defaults.opacity,
+    background_opacity: u32 = defaults.background_opacity,
+    surface_opacity: u32 = defaults.surface_opacity,
+    foreground_opacity: u32 = defaults.foreground_opacity,
+    window_corner_radius: u32 = defaults.window_corner_radius,
+    surface_corner_radius: u32 = defaults.surface_corner_radius,
+    control_corner_radius: u32 = defaults.control_corner_radius,
+    popup_corner_radius: u32 = defaults.popup_corner_radius,
+    tooltip_corner_radius: u32 = defaults.tooltip_corner_radius,
     animation_enabled: bool = true,
 
     pub fn themeConfig(self: Metrics) Theme.Config {
@@ -213,24 +214,6 @@ pub fn commitChanged(a: Allocator, io: std.Io, root_path: []const u8, base: Sett
     try writeSettings(a, io, root, current);
 }
 
-/// Before the bar drops its legacy keys, persist the imported values once. A
-/// concurrent appearance editor takes this same lock and a complete settings
-/// file always wins, even if the old bar file contains invalid values.
-pub fn migrateLegacyMetrics(a: Allocator, io: std.Io, root: std.Io.Dir) !void {
-    const lock = try root.openFile(io, ".", .{ .lock = .exclusive });
-    defer lock.close(io);
-    var arena: std.heap.ArenaAllocator = .init(a);
-    defer arena.deinit();
-    const selection = try readSelection(arena.allocator(), io, root, null);
-    if (selection.metrics != null) return;
-    const metrics = try legacyMetrics(arena.allocator(), io, root) orelse return;
-    try writeSettings(a, io, root, .{
-        .theme = selection.theme,
-        .accent = selection.accent,
-        .metrics = metrics,
-    });
-}
-
 /// This operation is only for an explicit recovery action in the editor. A
 /// stale button must never reset someone else's repair (or another bad file).
 pub fn recoverMalformed(a: Allocator, io: std.Io, root: std.Io.Dir, observed: *const Catalog) !void {
@@ -250,23 +233,9 @@ pub fn recoverMalformed(a: Allocator, io: std.Io, root: std.Io.Dir, observed: *c
     try writeSettings(a, io, root, .{});
 }
 
-fn legacyMetrics(a: Allocator, io: std.Io, root: std.Io.Dir) !?Metrics {
-    const bytes = root.readFileAlloc(io, "zushell/settings.json", a, .limited(max_size)) catch |err| switch (err) {
-        error.FileNotFound => return null,
-        else => return err,
-    };
-    defer a.free(bytes);
-    const Legacy = struct { schema: u32, settings: Metrics };
-    const doc = try std.json.parseFromSlice(Legacy, a, bytes, .{ .ignore_unknown_fields = true });
-    defer doc.deinit();
-    if (doc.value.schema != 1) return error.UnsupportedLegacySettingsSchema;
-    try doc.value.settings.validate();
-    return doc.value.settings;
-}
-
 // Inspect the schema before decoding any schema-1 fields: future formats may
 // remove or change their types. Only a failure decoding the current document
-// is recoverable. Filesystem and legacy-import errors pass through separately.
+// is recoverable. Filesystem errors pass through separately.
 fn parseSelection(arena: Allocator, bytes: []const u8) !Selection {
     const value = std.json.parseFromSliceLeaky(std.json.Value, arena, bytes, .{}) catch |err| switch (err) {
         error.OutOfMemory => return err,
@@ -302,8 +271,7 @@ fn readSelection(arena: Allocator, io: std.Io, root: std.Io.Dir, malformed: ?*?[
 
 fn loadSettings(arena: Allocator, io: std.Io, root: std.Io.Dir, malformed: ?*?[]const u8) !Settings {
     const selection = try readSelection(arena, io, root, malformed);
-    const metrics = selection.metrics orelse try legacyMetrics(arena, io, root) orelse Metrics{};
-    return .{ .theme = selection.theme, .accent = selection.accent, .metrics = metrics };
+    return .{ .theme = selection.theme, .accent = selection.accent, .metrics = selection.metrics orelse Metrics{} };
 }
 
 pub fn load(gpa: Allocator, io: std.Io, root: std.Io.Dir) !Catalog {
@@ -331,9 +299,21 @@ pub fn load(gpa: Allocator, io: std.Io, root: std.Io.Dir) !Catalog {
         defer dir.close(io);
         var iterator = dir.iterate();
         while (try iterator.next(io)) |file| {
-            if (file.kind != .file or !std.mem.endsWith(u8, file.name, ".json")) continue;
+            if (!std.mem.endsWith(u8, file.name, ".json")) continue;
             const stem = file.name[0 .. file.name.len - ".json".len];
             if (!validId(stem)) continue;
+            switch (file.kind) {
+                .file => {},
+                .sym_link, .unknown => {
+                    const stat = dir.statFile(io, file.name, .{}) catch |err| {
+                        if (catalog.status == .valid and std.mem.eql(u8, stem, id)) catalog.status = .missing_preset;
+                        std.log.warn("Ignoring unreadable theme {s}: {s}", .{ stem, @errorName(err) });
+                        continue;
+                    };
+                    if (stat.kind != .file) continue;
+                },
+                else => continue,
+            }
             const bytes = dir.readFileAlloc(io, file.name, gpa, .limited(max_size)) catch |err| switch (err) {
                 error.OutOfMemory => return err,
                 else => {
@@ -378,13 +358,15 @@ fn lessThan(_: void, a: Entry, b: Entry) bool {
     return std.mem.lessThan(u8, a.id, b.id);
 }
 
+test "default Metrics match Theme.Config defaults" {
+    try std.testing.expectEqualDeep(Theme.Config{}, (Metrics{}).themeConfig());
+}
+
 test "theme presets initialize once and selection survives reload" {
     const a = std.testing.allocator;
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try migrateLegacyMetrics(a, io, tmp.dir);
-    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "theme.json", .{}));
     try initialize(io, tmp.dir);
     var initial = try load(a, io, tmp.dir);
     defer initial.deinit();
@@ -436,32 +418,25 @@ test "preset upgrade adds charcoal to an existing catalog once" {
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "themes/charcoal.json", .{}));
 }
 
-test "legacy selection and shell metrics survive migration; custom presets and shell files stay intact" {
+test "selection-only settings default metrics and preserve custom and symlinked presets" {
     const a = std.testing.allocator;
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.createDirPath(io, "zushell");
-    const legacy =
-        \\{"schema":1,"settings":{"opacity":76,"bar_corner_radius":55,"window_corner_radius":31,"animation_enabled":false}}
-    ;
     const selection =
-        \\{"schema":1,"theme":"custom"}
+        \\{"schema":1,"theme":"linked"}
     ;
-    try createMissing(tmp.dir, io, "zushell/settings.json", legacy);
     try createMissing(tmp.dir, io, "theme.json", selection);
     try initialize(io, tmp.dir);
     const preset = @embedFile("themes/warm-light.json");
-    try createMissing(tmp.dir, io, "themes/custom.json", preset);
+    try createMissing(tmp.dir, io, "external.json", preset);
+    try tmp.dir.symLink(io, "../external.json", "themes/linked.json", .{});
 
     var first = try load(a, io, tmp.dir);
     defer first.deinit();
     try std.testing.expectEqual(.valid, first.status);
-    try std.testing.expectEqualStrings("custom", first.settings.theme);
-    try std.testing.expectEqual(@as(u32, 76), first.settings.metrics.opacity);
-    try std.testing.expect(!first.settings.metrics.animation_enabled);
-    try std.testing.expectEqual(@as(u32, 31), first.settings.metrics.themeConfig().window_corner_radius);
-    try std.testing.expectEqual((Theme.Config{}).bar_corner_radius, first.settings.metrics.themeConfig().bar_corner_radius);
+    try std.testing.expectEqualStrings("linked", first.settings.theme);
+    try std.testing.expectEqualDeep(Metrics{}, first.settings.metrics);
     try expectFile(tmp.dir, "theme.json", selection);
 
     const path = try tmp.dir.realPathFileAlloc(io, ".", a);
@@ -477,13 +452,7 @@ test "legacy selection and shell metrics survive migration; custom presets and s
     try std.testing.expectEqual(@as(u8, 255), reopened.appearance().palette.accent.b);
     try std.testing.expectEqual(@as(u8, 0), reopened.appearance().palette.on_accent.r);
     try std.testing.expectEqual(@as(u8, 0x28), reopened.entries[reopened.selected].appearance.palette.accent.r);
-    try expectFile(tmp.dir, "themes/custom.json", preset);
-    try expectFile(tmp.dir, "zushell/settings.json", legacy);
-    // A legacy shell writing its own settings cannot override committed metrics.
-    try tmp.dir.writeFile(io, .{ .sub_path = "zushell/settings.json", .data = "{}" });
-    var next = try load(a, io, tmp.dir);
-    defer next.deinit();
-    try std.testing.expectEqualDeep(draft, next.settings);
+    try expectFile(tmp.dir, "external.json", preset);
 }
 
 test "stale drafts merge independently across preset, accent, radius and motion actions" {
@@ -561,7 +530,6 @@ test "explicit recovery is limited to the observed malformed shared document" {
     defer observed.deinit();
     try std.testing.expectEqual(.malformed, observed.status);
     try std.testing.expectError(error.MalformedSharedSettings, commitChanged(a, io, path, .{}, .{ .accent = 1 }));
-    try std.testing.expectError(error.MalformedSharedSettings, migrateLegacyMetrics(a, io, tmp.dir));
     try expectFile(tmp.dir, "theme.json", broken);
 
     const repaired = "{\"schema\":1,\"theme\":\"custom\",\"metrics\":{\"opacity\":31}}";

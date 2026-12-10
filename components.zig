@@ -48,8 +48,10 @@ pub fn select(src: std.builtin.SourceLocation, entries: []const []const u8, choi
     const previous_fade = dvui.hover_fade_secs;
     dvui.hover_fade_secs = 0;
     defer dvui.hover_fade_secs = previous_fade;
+    const selected: ?usize = if (choice.* < entries.len) choice.* else null;
+    const label = if (selected) |index| entries[index] else "";
     var dropdown: dvui.DropdownWidget = undefined;
-    initSelect(&dropdown, src, entries[choice.*], choice.*, opts);
+    initSelect(&dropdown, src, label, selected, opts);
     defer dropdown.deinit();
     if (!dropdown.dropped()) return false;
 
@@ -281,11 +283,12 @@ pub fn messageDialog(src: std.builtin.SourceLocation, config: Dialog) Dialog.Res
             if (clicked) result = .{ .action = index };
         }
     }
-    if (dvui.focusedSubwindowId() == dialog.data().id) {
+    if (result == .pending and dvui.focusedSubwindowId() == dialog.data().id) {
         for (dvui.events()) |*event| {
             if (event.handled or event.evt != .key or event.evt.key.action != .down or event.evt.key.code != .escape) continue;
             event.handle(@src(), dialog.data());
             result = .dismissed;
+            break;
         }
     }
     return result;
@@ -301,8 +304,7 @@ pub fn switchRowWithDetail(src: std.builtin.SourceLocation, label: []const u8, d
     var row = dvui.box(src, .{ .dir = .horizontal }, @as(dvui.Options, .{ .role = .ak_switch, .label = .{ .text = label }, .tab_index = if (enabled) null else 0, .expand = .horizontal, .min_size_content = .{ .h = Design.Size.action }, .padding = .{}, .margin = .{}, .background = false }).override(opts));
     defer row.deinit();
     dvui.tabIndexSet(row.data().id, row.data().options.tab_index, row.data().rectScale().r);
-    var hovered = false;
-    const changed = enabled and dvui.clicked(row.data(), .{ .hovered = &hovered });
+    const changed = enabled and dvui.clicked(row.data(), .{});
     if (row.data().accesskit_node()) |node| {
         dvui.AccessKit.nodeSetToggled(node, if (current) dvui.AccessKit.Toggled.ak_true else dvui.AccessKit.Toggled.ak_false);
         if (enabled) {
@@ -502,6 +504,8 @@ pub fn menuRow(src: std.builtin.SourceLocation, name: []const u8, config: MenuRo
             if (dvui.clickedEx(pointer_button.data(), .{ .hovered = &pointer_button.hover })) |event| {
                 pointer_button.click = event == .mouse and event.mouse.button == .left;
             }
+        } else if (pointer_button.data().accesskit_node()) |node| {
+            dvui.AccessKit.nodeSetDisabled(node);
         }
         pointer_button.drawBackground();
         break :blk pointer_button.clicked();

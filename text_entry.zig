@@ -28,6 +28,15 @@ pub const Result = struct {
     composing: bool,
 };
 
+fn copyCommitted(dest: []u8, src: []const u8) []const u8 {
+    const len = @min(src.len, dest.len);
+    if (src.ptr != dest.ptr) {
+        std.mem.copyForwards(u8, dest[0..len], src[0..len]);
+    }
+    @memset(dest[len..], 0);
+    return dest[0..len];
+}
+
 const Frame = struct {
     widget: *dvui.TextEntryWidget,
     options: Options,
@@ -79,8 +88,10 @@ const Frame = struct {
                         else => continue,
                     };
                     var scratch: [64]u8 = undefined;
-                    if (step(self.widget.textGet(), direction, &scratch)) |text| self.widget.textSet(text, false);
-                    event.handle(@src(), self.widget.data());
+                    if (step(self.widget.textGet(), direction, &scratch)) |text| {
+                        self.widget.textSet(text, false);
+                        event.handle(@src(), self.widget.data());
+                    }
                 }
             }
         }
@@ -110,17 +121,15 @@ const Frame = struct {
     fn finish(self: Frame) Result {
         var text: []const u8 = if (wayland) self.state.?.committedText(self.widget) else self.widget.textGet();
         const changed = if (wayland and self.options.password_char == null)
-            !std.mem.eql(u8, text, std.mem.sliceTo(self.options.buffer, 0))
+            !std.mem.eql(u8, text[0..@min(text.len, self.options.buffer.len)], std.mem.sliceTo(self.options.buffer, 0))
         else
             self.widget.text_changed;
         const enter_pressed = self.widget.enter_pressed;
         const is_composing = self.composing();
-        self.widget.deinit();
         if (wayland and self.options.password_char == null) {
-            @memcpy(self.options.buffer[0..text.len], text);
-            @memset(self.options.buffer[text.len..], 0);
-            text = self.options.buffer[0..text.len];
+            text = copyCommitted(self.options.buffer, text);
         }
+        self.widget.deinit();
         return .{ .text = text, .changed = changed, .enter_pressed = enter_pressed, .composing = is_composing };
     }
 };
@@ -144,7 +153,7 @@ pub fn numberEntry(src: std.builtin.SourceLocation, comptime T: type, options: N
     const digits = "0123456789";
     const filter = switch (@typeInfo(T)) {
         .int => |int| if (int.signedness == .signed) digits ++ "+-" else digits ++ "+",
-        .float => digits ++ "+-.e",
+        .float => digits ++ "+-.eE",
         else => @compileError("numberEntry requires an integer or float"),
     };
     const id = dvui.parentGet().extendId(src, style.idExtra()).update(@typeName(T));
@@ -193,6 +202,8 @@ pub fn numberEntry(src: std.builtin.SourceLocation, comptime T: type, options: N
                 value.* = num.?;
                 result.changed = true;
             }
+        } else {
+            result.changed = edited.changed;
         }
     } else if (options.value != null or result.value != .Empty) {
         rect.r.outsetAll(1).stroke(corners.scale(rect.s, dvui.CornerRect.Physical), .{
@@ -218,4 +229,114 @@ pub fn numberEntry(src: std.builtin.SourceLocation, comptime T: type, options: N
 
 fn asFloat(comptime T: type, value: T) f64 {
     return if (@typeInfo(T) == .int) @floatFromInt(value) else @floatCast(value);
+}
+
+test "copyCommitted handles aliasing, clamping, and NUL padding" {
+    var buf: [6]u8 = .{ 'a', 'b', 'c', 'd', 'e', 'f' };
+    try std.testing.expectEqualStrings("hi", copyCommitted(&buf, "hi"));
+    try std.testing.expectEqualSlices(u8, &.{ 'h', 'i', 0, 0, 0, 0 }, &buf);
+
+    // Clamping when source exceeds destination capacity.
+    try std.testing.expectEqualStrings("123456", copyCommitted(&buf, "123456789"));
+    try std.testing.expectEqualSlices(u8, "123456", &buf);
+
+    // Aliasing: same pointer, shorter slice.
+    try std.testing.expectEqualStrings("123", copyCommitted(&buf, buf[0..3]));
+    try std.testing.expectEqualSlices(u8, &.{ '1', '2', '3', 0, 0, 0 }, &buf);
+
+    // Overlapping subslice at a positive offset.
+    @memcpy(&buf, "abcdef");
+    try std.testing.expectEqualStrings("cde", copyCommitted(&buf, buf[2..5]));
+    try std.testing.expectEqualSlices(u8, &.{ 'c', 'd', 'e', 0, 0, 0 }, &buf);
+
+    // Empty destination buffer.
+    var empty: [0]u8 = .{};
+    try std.testing.expectEqualStrings("", copyCommitted(&empty, "abc"));
+}
+
+const StepHarness = struct {
+    var active: *StepHarness = undefined;
+    buf: [32]u8 = @splat(0),
+    allow_step: bool = true,
+    unhandled_up: usize = 0,
+    last_text: []const u8 = "",
+
+    fn stepFn(text: []const u8, direction: i32, scratch: []u8) ?[]const u8 {
+        if (!active.allow_step) return null;
+        const current = std.fmt.parseInt(i32, text, 10) catch 0;
+        return std.fmt.bufPrint(scratch, "{d}", .{current + direction}) catch null;
+    }
+
+    fn frame() !dvui.App.Result {
+        const self = active;
+        const res = textEntry(@src(), .{ .buffer = &self.buf, .step = stepFn }, .{ .tag = "step-entry", .expand = .horizontal });
+        self.last_text = res.text;
+        for (dvui.events()) |*event| {
+            if (!event.handled and event.evt == .key and event.evt.key.action == .down and event.evt.key.code == .up) {
+                self.unhandled_up += 1;
+            }
+        }
+        return .ok;
+    }
+};
+
+test "textEntry step handles Up/Down only when callback returns a value" {
+    if (dvui.Backend.kind != .testing) return error.SkipZigTest;
+    var t = try dvui.testing.init(.{ .allocator = std.testing.allocator, .window_size = .{ .w = 320, .h = 120 } });
+    defer t.deinit();
+    var harness: StepHarness = .{};
+    @memcpy(harness.buf[0..2], "10");
+    StepHarness.active = &harness;
+    try dvui.testing.settle(StepHarness.frame);
+    try dvui.testing.moveTo("step-entry");
+    try dvui.testing.click(.left);
+    _ = try dvui.testing.step(StepHarness.frame);
+
+    try dvui.testing.pressKey(.up, .none);
+    _ = try dvui.testing.step(StepHarness.frame);
+    try std.testing.expectEqualStrings("11", harness.last_text);
+    try std.testing.expectEqual(@as(usize, 0), harness.unhandled_up);
+
+    // Returning null must not swallow the Up key event.
+    harness.allow_step = false;
+    try dvui.testing.pressKey(.up, .none);
+    _ = try dvui.testing.step(StepHarness.frame);
+    try std.testing.expectEqualStrings("11", harness.last_text);
+    try std.testing.expectEqual(@as(usize, 1), harness.unhandled_up);
+}
+
+const NumberHarness = struct {
+    var active: *NumberHarness = undefined;
+    unmanaged_result: dvui.TextEntryNumberResult(f64) = .{},
+    managed_value: i32 = 5,
+    managed_result: dvui.TextEntryNumberResult(i32) = .{},
+
+    fn frame() !dvui.App.Result {
+        const self = active;
+        var root = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both });
+        defer root.deinit();
+        self.unmanaged_result = numberEntry(@src(), f64, .{}, .{ .tag = "float-entry", .expand = .horizontal });
+        self.managed_result = numberEntry(@src(), i32, .{ .value = &self.managed_value, .min = 0, .max = 10 }, .{ .tag = "int-entry", .expand = .horizontal });
+        return .ok;
+    }
+};
+
+test "numberEntry supports uppercase E floats and reports changed when value is null" {
+    if (dvui.Backend.kind != .testing) return error.SkipZigTest;
+    var t = try dvui.testing.init(.{ .allocator = std.testing.allocator, .window_size = .{ .w = 320, .h = 200 } });
+    defer t.deinit();
+    var harness: NumberHarness = .{};
+    NumberHarness.active = &harness;
+    try dvui.testing.settle(NumberHarness.frame);
+
+    try dvui.testing.moveTo("float-entry");
+    try dvui.testing.click(.left);
+    _ = try dvui.testing.step(NumberHarness.frame);
+    try dvui.testing.writeText("1E2");
+    _ = try dvui.testing.step(NumberHarness.frame);
+    try std.testing.expect(harness.unmanaged_result.changed);
+    switch (harness.unmanaged_result.value) {
+        .Valid => |v| try std.testing.expectApproxEqAbs(@as(f64, 100.0), v, 1e-6),
+        else => return error.ExpectedValidFloat,
+    }
 }

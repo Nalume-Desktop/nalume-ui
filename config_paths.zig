@@ -33,15 +33,15 @@ test "shared configuration root and app directories honor XDG and HOME" {
     var env = Environment.init(a);
     defer env.deinit();
     try std.testing.expectEqual(@as(?[]u8, null), try rootPath(a, &env));
-    try std.testing.expectEqual(@as(?[]u8, null), try appPath(a, &env, "zushell"));
+    try std.testing.expectEqual(@as(?[]u8, null), try appPath(a, &env, "shell"));
 
     try env.put("XDG_CONFIG_HOME", "/config");
     const root = (try rootPath(a, &env)).?;
     defer a.free(root);
     try std.testing.expectEqualStrings("/config/nalume", root);
-    const zushell = (try appPath(a, &env, "zushell")).?;
-    defer a.free(zushell);
-    try std.testing.expectEqualStrings("/config/nalume/zushell", zushell);
+    const shell = (try appPath(a, &env, "shell")).?;
+    defer a.free(shell);
+    try std.testing.expectEqualStrings("/config/nalume/shell", shell);
 
     try env.put("HOME", "/home/example");
     for ([_][]const u8{ "", "relative/config" }) |base| {

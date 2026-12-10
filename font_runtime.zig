@@ -156,14 +156,8 @@ pub const Fonts = struct {
     pending: Pending = .{},
     retry_coverage: bool = false,
     fallback_blocked: bool = false,
-    ready: bool = false,
     config_path: ?[]const u8 = null,
     message: ?[]const u8 = null,
-
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, application: []const u8) !*Fonts {
-        const path = preferences_file.configPath(allocator, environ, application) catch null;
-        return createWithOwnedPath(allocator, io, path);
-    }
 
     /// Store font preferences alongside the caller's other application settings.
     pub fn createInConfigDirectory(allocator: std.mem.Allocator, io: std.Io, config_dir: ?[]const u8) !*Fonts {
@@ -178,11 +172,22 @@ pub const Fonts = struct {
         self.* = .{ .allocator = allocator, .io = io, .service = try system.Service.create(io, .{ .max_fallback_requests = max_pending }) };
         errdefer self.service.destroy();
         self.config_path = path;
-        var initial = preferences_file.load(allocator, io, self.config_path) catch system.Preferences{};
+        var initial = preferences_file.load(allocator, io, self.config_path) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            error.FileNotFound => system.Preferences{},
+            else => blk: {
+                std.log.warn("failed to load font preferences: {s}", .{@errorName(err)});
+                break :blk system.Preferences{};
+            },
+        };
         defer initial.deinit(allocator);
-        const id = self.service.request(initial) catch {
-            self.message = "字体服务不可用";
-            return self;
+        const id = self.service.request(initial) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {
+                std.log.warn("font service request failed: {s}", .{@errorName(err)});
+                self.message = "字体服务不可用";
+                return self;
+            },
         };
         self.pending_selection = id;
         self.observed_selection = id;
@@ -231,10 +236,7 @@ pub const Fonts = struct {
     /// Owner loop calls this outside View.begin/end, before testing renderReady.
     /// It only consumes available completions; there are no sleeps or worker waits.
     /// Late startup/fallback results remain eligible on every subsequent call.
-    pub fn poll(self: *Fonts, view: *views.View) bool {
-        // The hooks own the window leases; accepting a no-window sweep also
-        // lets preparation finish before a window is attached.
-        _ = view;
+    pub fn poll(self: *Fonts) bool {
         self.retire();
         const observed = self.service.status();
         if (observed.newest_selection != self.observed_selection) {
@@ -405,7 +407,6 @@ pub const Fonts = struct {
         }
         if (self.active) |old| old.release();
         self.active = registry;
-        self.ready = true;
         self.retire();
     }
 
@@ -515,7 +516,7 @@ fn source(face: system.LoadedFace, slot: system.Slot, alias: []const u8, generat
     };
 }
 
-test "file fonts decode arbitrary complete clusters without locale probes" {
+test "nalume fonts decode arbitrary complete clusters without locale probes" {
     var codepoints: [64]u21 = undefined;
     const cluster = "क्‍ष";
     const count = decodeCluster(cluster, &codepoints).?;
@@ -649,19 +650,18 @@ const TestFixture = struct {
     }
 };
 
-test "file fonts late startup and actual cluster misses publish without waiting or duplicate requests" {
+test "nalume fonts late startup and actual cluster misses publish without waiting or duplicate requests" {
     const t = std.testing;
     var svc = TestFixture.service();
     var fonts: Fonts = .{ .allocator = t.allocator, .io = t.io, .service = &svc, .pending_selection = 1, .observed_selection = 1 };
     defer TestFixture.deinit(&fonts);
-    var view: views.View = undefined; // No attached windows: never dereferenced.
-    for (0..1001) |_| try t.expect(!fonts.poll(&view));
+    for (0..1001) |_| try t.expect(!fonts.poll());
     try t.expect(fonts.busy());
     try t.expectEqualStrings("", fonts.bodyAlias());
     const base = try TestFixture.snapshot(1);
     defer base.release();
     svc.completion = .{ .prepared = base.retain() };
-    try t.expect(fonts.poll(&view));
+    try t.expect(fonts.poll());
     try t.expect(!fonts.busy());
     const old = fonts.active.?.retain();
     defer old.release();
@@ -676,10 +676,10 @@ test "file fonts late startup and actual cluster misses publish without waiting 
     Fonts.miss(&fonts, old.id, old.aliases[1], .bold, .normal, "क्‍ष");
     try t.expectEqual(@as(usize, max_pending), svc.fallbacks.items.len);
     try t.expect(fonts.retry_coverage);
-    for (0..1001) |_| try t.expect(!fonts.poll(&view));
+    for (0..1001) |_| try t.expect(!fonts.poll());
     try t.expect(fonts.busy());
     try TestFixture.completeFallback(&svc);
-    try t.expect(fonts.poll(&view));
+    try t.expect(fonts.poll());
     try t.expect(fonts.active.?.id > old.id);
     try t.expect(!std.mem.eql(u8, fonts.bodyAlias(), old.aliases[0]));
     try t.expectEqual(@as(usize, 1), fonts.active.?.fallbacks.len);
@@ -690,16 +690,15 @@ test "file fonts late startup and actual cluster misses publish without waiting 
     try t.expectEqual(queued, svc.fallbacks.items.len); // Already loaded.
 }
 
-test "file fonts failed refresh keeps usable generation and settles busy state" {
+test "nalume fonts failed refresh keeps usable generation and settles busy state" {
     const t = std.testing;
     var svc = TestFixture.service();
     var fonts: Fonts = .{ .allocator = t.allocator, .io = t.io, .service = &svc, .pending_selection = 1, .observed_selection = 1 };
     defer TestFixture.deinit(&fonts);
-    var view: views.View = undefined;
     const base = try TestFixture.snapshot(1);
     defer base.release();
     svc.completion = .{ .prepared = base.retain() };
-    try t.expect(fonts.poll(&view));
+    try t.expect(fonts.poll());
     const active = fonts.active.?;
     // An automatic refresh can finish between owner sweeps. A buffered failure
     // still counts as busy, then settles without replacing the live sources.
@@ -707,11 +706,11 @@ test "file fonts failed refresh keeps usable generation and settles busy state" 
     svc.observed.pending_request = null;
     svc.completion = .{ .failed = system.Failure.init(2, .automatic_refresh, error.FileNotFound) };
     try t.expect(fonts.busy());
-    try t.expect(fonts.poll(&view));
+    try t.expect(fonts.poll());
     try t.expectEqual(active, fonts.active.?);
     try t.expect(fonts.status() != null);
     try t.expect(!fonts.busy());
-    try t.expect(!fonts.poll(&view));
+    try t.expect(!fonts.poll());
     svc.next_id = 2;
     Fonts.miss(&fonts, active.id, active.aliases[0], .normal, .normal, "क्‍ष");
     try t.expect(fonts.busy());
@@ -722,7 +721,7 @@ test "file fonts failed refresh keeps usable generation and settles busy state" 
         .candidate_index = pending.candidate_index,
         .failure = system.Failure.init(pending.id, .fallback, error.InvalidFont),
     } });
-    try t.expect(fonts.poll(&view));
+    try t.expect(fonts.poll());
     try t.expectEqual(active, fonts.active.?);
     try t.expect(base.slots[0].candidates[2].fallback_rejected.load(.acquire));
     try t.expect(!fonts.busy());
@@ -731,16 +730,15 @@ test "file fonts failed refresh keeps usable generation and settles busy state" 
     try t.expect(!fonts.busy());
 }
 
-test "file fonts rejected publication does not block other fallback slots" {
+test "nalume fonts rejected publication does not block other fallback slots" {
     const t = std.testing;
     var svc = TestFixture.service();
     var fonts: Fonts = .{ .allocator = t.allocator, .io = t.io, .service = &svc, .pending_selection = 1, .observed_selection = 1 };
     defer TestFixture.deinit(&fonts);
-    var view: views.View = undefined;
     const base = try TestFixture.snapshot(1);
     defer base.release();
     svc.completion = .{ .prepared = base.retain() };
-    try t.expect(fonts.poll(&view));
+    try t.expect(fonts.poll());
     const original = fonts.active.?.retain();
     defer original.release();
     Fonts.miss(&fonts, original.id, original.aliases[0], .normal, .normal, "क्‍ष");
@@ -751,14 +749,14 @@ test "file fonts rejected publication does not block other fallback slots" {
     fonts.fallbackFailed(pending.base, pending.slot, pending.candidate_index, system.Failure.init(pending.id, .fallback, error.FontError));
     try t.expect(!fonts.fallback_blocked);
     try t.expectEqual(original, fonts.active.?);
-    try t.expect(fonts.poll(&view));
+    try t.expect(fonts.poll());
     try t.expect(!fonts.busy());
     Fonts.miss(&fonts, original.id, original.aliases[0], .normal, .normal, "क्‍ष");
     try t.expectEqual(@as(usize, 0), svc.fallbacks.items.len);
     Fonts.miss(&fonts, original.id, original.aliases[0], .bold, .normal, "क्‍ष");
     try t.expectEqual(@as(usize, 1), svc.fallbacks.items.len);
     try TestFixture.completeFallback(&svc);
-    try t.expect(fonts.poll(&view));
+    try t.expect(fonts.poll());
     try t.expect(fonts.active.?.id > original.id);
     try t.expectEqual(@as(usize, 1), fonts.active.?.fallbacks.len);
     try t.expect(fonts.status() == null);

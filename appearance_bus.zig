@@ -32,19 +32,25 @@ pub const Subscriber = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
     wake: Wake,
+    address: ?[:0]u8,
     changed: std.atomic.Value(bool) = .init(false),
     stop_pipe: [2]std.c.fd_t,
     task: std.Io.Future(void) = undefined,
 
     pub fn create(gpa: std.mem.Allocator, io: std.Io, wake: Wake) !*Subscriber {
         try dbus.Connection.initThreads();
+        const address: ?[:0]u8 = sessionAddress(gpa) catch |err| switch (err) {
+            error.MissingSessionBus => null,
+            else => return err,
+        };
+        errdefer if (address) |value| gpa.free(value);
         var pipe: [2]std.c.fd_t = undefined;
         if (std.c.pipe2(&pipe, .{ .CLOEXEC = true }) != 0) return error.OpenStopPipe;
         errdefer _ = std.c.close(pipe[0]);
         errdefer _ = std.c.close(pipe[1]);
         const self = try gpa.create(Subscriber);
         errdefer gpa.destroy(self);
-        self.* = .{ .gpa = gpa, .io = io, .wake = wake, .stop_pipe = pipe };
+        self.* = .{ .gpa = gpa, .io = io, .wake = wake, .address = address, .stop_pipe = pipe };
         self.task = try io.concurrent(listen, .{self});
         return self;
     }
@@ -54,6 +60,7 @@ pub const Subscriber = struct {
         _ = std.c.close(self.stop_pipe[1]);
         self.task.cancel(self.io);
         _ = std.c.close(self.stop_pipe[0]);
+        if (self.address) |value| self.gpa.free(value);
         self.gpa.destroy(self);
     }
 
@@ -68,7 +75,14 @@ pub const Subscriber = struct {
 
     fn listen(self: *Subscriber) void {
         while (true) {
-            self.listenOnce() catch |err| if (err == error.Canceled) return;
+            self.listenOnce() catch |err| switch (err) {
+                error.Canceled => return,
+                error.MissingSessionBus => {
+                    std.log.warn("appearance bus unavailable: {s}", .{@errorName(err)});
+                    return;
+                },
+                else => std.log.warn("appearance bus listener error, retrying: {s}", .{@errorName(err)}),
+            };
             self.io.sleep(.fromSeconds(1), .awake) catch return;
         }
     }
@@ -76,8 +90,7 @@ pub const Subscriber = struct {
     fn listenOnce(self: *Subscriber) !void {
         // Register explicitly: Connection.connect performs a synchronous Hello and
         // could otherwise hold up shutdown when a local broker stops responding.
-        const address = try sessionAddress(self.gpa);
-        defer self.gpa.free(address);
+        const address = self.address orelse return error.MissingSessionBus;
         var detail = try dbus.Error.init();
         defer detail.deinit();
         var conn = try dbus.Connection.open(self.io, address, false, &detail);
@@ -155,6 +168,7 @@ fn sessionAddress(gpa: std.mem.Allocator) ![:0]u8 {
         if (value[0] != 0) return gpa.dupeSentinel(u8, std.mem.span(value), 0);
     }
     const runtime = std.c.getenv("XDG_RUNTIME_DIR") orelse return error.MissingSessionBus;
+    if (runtime[0] == 0) return error.MissingSessionBus;
     const escaped = dbus.c.dbus_address_escape_value(runtime) orelse return error.OutOfMemory;
     defer dbus.c.dbus_free(escaped);
     return gpa.printSentinel("unix:path={s}/bus", .{std.mem.span(escaped)}, 0);

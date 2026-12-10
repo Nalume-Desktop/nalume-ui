@@ -13,10 +13,9 @@ Public root exports:
 - `config_paths`: `rootPath` resolves the shared `$XDG_CONFIG_HOME/nalume` directory and `appPath` resolves a named application subdirectory. Both fall back to `$HOME/.config/nalume` if the XDG path is missing, empty, or relative.
 - `theme_store`: Initializes, loads, and saves theme configuration in the shared directory returned by `config_paths.rootPath`.
 - `settings`: shared page titles, cards, footer metrics, and cancel/apply/reload actions.
-- `fonts.Fonts`: shared asynchronous font runtime. Create with `Fonts.create(allocator, io, environ, application)` using an application config directory such as `"zfiler"` or `"launcher"`.
-- `desktopFont(pixels: f32) dvui.Font`: retained for applications not yet migrated. New pages use semantic roles instead.
+- `fonts.Fonts`: shared asynchronous font runtime. Create with `Fonts.createInConfigDirectory(allocator, io, config_dir)` using a directory such as one returned by `config_paths.appPath`.
 
-Consumers supply application state and actions. Attach `fonts.hooks()` to `views.Manager.font_hooks` before creating views. Poll `fonts.poll(view)` outside frames and keep processing while `fonts.busy()`. After `theme.install`, call `fonts.applyTheme()` in each frame to install the body/mono aliases and common type scale. Destroy views and their Manager before `fonts.destroy()` so leases outlive all DVUI borrows. Theme installation mutates shared DVUI and library state on the rendering thread.
+Consumers supply application state and actions. Attach `fonts.hooks()` to `views.Manager.font_hooks` before creating views. Poll `fonts.poll()` outside frames and keep processing while `fonts.busy()`. After `theme.install`, call `fonts.applyTheme()` in each frame to install the body/mono aliases and common type scale. Destroy views and their Manager before `fonts.destroy()` so leases outlive all DVUI borrows. Theme installation mutates shared DVUI and library state on the rendering thread.
 
 ## Typography contract
 
@@ -24,7 +23,7 @@ Ordinary pages select roles, never numeric font sizes. `theme.font(.page)` is 20
 
 Controls supply their default font. Prefer `components.pageTitle`, `sectionTitle`, `fieldLabel`, and `caption` for text, and `settings.pageTitle`, `card`, and `footer` for settings layouts. Footer results are intents; persistence and dirty-draft confirmation remain in the application.
 
-Use `theme.scaledFont` for geometric preview scaling. Only explicit user-controlled font specimens should use low-level sizing. The zushell UI regression suite checks for unreviewed direct font sizing in its pages. File manager and launcher migration is intentionally deferred.
+Use `theme.scaledFont` for geometric preview scaling. Only explicit user-controlled font specimens should use low-level sizing.
 
 ## Dependency contract
 
@@ -54,10 +53,8 @@ Run `zig build test-appearance-bus` for the private session-bus test.
 Run from this repository:
 
 ```sh
-nix develop /home/HumXC/nalume/zushell -c zig build test -Dbackend=testing -Dnative-types=false --system /home/HumXC/nalume/zushell/zig-pkg -j1
-nix develop /home/HumXC/nalume/zushell -c zig build test -Dbackend=testing -Dnative-types=true --system /home/HumXC/nalume/zushell/zig-pkg -j1
+zig build test
+zig build test -Dbackend=testing -Dnative-types=true
 ```
 
-Plain testing runs the controls regressions without native font runtime tests. With native-types=true, the four preserved font runtime regressions also cover complete clusters, late startup and duplicate requests, failed refresh, and rejected fallback publication. That test variant links EGL; it does not require a running compositor. Native builds require the Wayland/OpenGL libraries supplied by the same development environment.
-
-For offline validation with the existing workspace cache, append `--system /home/HumXC/nalume/zushell/zig-pkg` to the test command.
+Plain `zig build test` runs the controls and shared UI regressions using the testing backend without native font runtime tests. With `-Dnative-types=true`, the four preserved font runtime regressions also cover complete clusters, late startup and duplicate requests, failed refresh, and rejected fallback publication. That test variant links EGL; it does not require a running compositor. Native builds require the Wayland/OpenGL libraries supplied by the development environment.
