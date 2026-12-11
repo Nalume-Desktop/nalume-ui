@@ -8,6 +8,7 @@
         .views = .{ .path = "../views" },
         .system_fonts = .{ .path = "../system-fonts" },
         .libdbus = .{ .path = "../libdbus" },
+        .mcu_zig = .{ .path = "../mcu-zig" },
     },
-    .paths = .{ "build.zig", "build.zig.zon", "root.zig", "appearance_bus.zig", "appearance_bus_test.zig", "components.zig", "text_entry.zig", "settings.zig", "design.zig", "theme.zig", "theme_store.zig", "config_paths.zig", "themes", "typography.zig", "font_runtime.zig", "README.md" },
+    .paths = .{ "build.zig", "build.zig.zon", "root.zig", "appearance_bus.zig", "appearance_bus_test.zig", "components.zig", "text_entry.zig", "settings.zig", "design.zig", "theme.zig", "dynamic_theme.zig", "theme_store.zig", "config_paths.zig", "themes", "typography.zig", "font_runtime.zig", "README.md" },
 }

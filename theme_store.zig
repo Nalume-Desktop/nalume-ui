@@ -1,8 +1,10 @@
 //! File format and storage shared by Nalume applications.
 const std = @import("std");
 const Theme = @import("theme.zig");
+const DynamicTheme = @import("dynamic_theme.zig");
 const Allocator = std.mem.Allocator;
 const max_size = 32 * 1024;
+const wallpaper_seed_file = "wallpaper-seed.json";
 
 pub const default_id = "pine";
 const preset_batches = .{
@@ -29,12 +31,36 @@ const Document = struct {
     mode: enum { dark, light },
     colors: std.json.ArrayHashMap([]const u8),
 };
+pub const Source = enum { preset, wallpaper };
+
+pub const DynamicSettings = struct {
+    dark: bool = true,
+    variant: DynamicTheme.Variant = .tonal_spot,
+    /// Contrast level percentage in [-100, 100], mapped to [-1.0, 1.0].
+    contrast_percent: i8 = 0,
+
+    pub fn validate(self: DynamicSettings) !void {
+        if (self.contrast_percent < -100 or self.contrast_percent > 100) return error.InvalidAppearanceContrast;
+    }
+
+    pub fn contrastLevel(self: DynamicSettings) f64 {
+        return @as(f64, @floatFromInt(self.contrast_percent)) / 100.0;
+    }
+};
+
 // New fields are optional additions to schema 1.
 const Selection = struct {
     schema: u32 = 1,
+    source: Source = .preset,
     theme: []const u8,
     accent: ?u24 = null,
+    dynamic: ?DynamicSettings = null,
     metrics: ?Metrics = null,
+};
+
+const WallpaperSeedDocument = struct {
+    schema: u32 = 1,
+    seed: u24,
 };
 
 /// Application-wide appearance controls.
@@ -71,9 +97,11 @@ pub const Metrics = struct {
 };
 
 pub const Settings = struct {
+    source: Source = .preset,
     theme: []const u8 = default_id,
-    /// RGB packed as 0xRRGGBB. Null uses the selected preset's accent.
+    /// RGB packed as 0xRRGGBB. Null uses the selected preset's accent (or wallpaper seed in dynamic mode).
     accent: ?u24 = null,
+    dynamic: DynamicSettings = .{},
     metrics: Metrics = .{},
 };
 
@@ -92,10 +120,20 @@ pub const Catalog = struct {
     status: Status = .valid,
     malformed_bytes: ?[]const u8 = null,
     settings: Settings = .{},
+    wallpaper_seed: ?u24 = null,
 
     pub const Status = enum { valid, missing_preset, malformed, unsupported, unavailable };
 
     pub fn appearance(self: Catalog) Theme.Appearance {
+        if (self.settings.source == .wallpaper) {
+            const seed = self.settings.accent orelse self.wallpaper_seed orelse DynamicTheme.default_seed;
+            return DynamicTheme.appearanceFromSeed(
+                seed,
+                self.settings.dynamic.variant,
+                self.settings.dynamic.dark,
+                self.settings.dynamic.contrastLevel(),
+            );
+        }
         return self.entries[self.selected].appearance.withAccent(self.settings.accent);
     }
 
@@ -188,11 +226,38 @@ pub fn commit(a: Allocator, io: std.Io, root_path: []const u8, settings: Setting
 
 fn writeSettings(a: Allocator, io: std.Io, root: std.Io.Dir, settings: Settings) !void {
     if (!validId(settings.theme)) return error.InvalidThemeId;
+    try settings.dynamic.validate();
     try settings.metrics.validate();
-    const document: Selection = .{ .theme = settings.theme, .accent = settings.accent, .metrics = settings.metrics };
+    const document: Selection = .{
+        .source = settings.source,
+        .theme = settings.theme,
+        .accent = settings.accent,
+        .dynamic = settings.dynamic,
+        .metrics = settings.metrics,
+    };
     const bytes = try std.json.Stringify.valueAlloc(a, document, .{ .whitespace = .indent_2 });
     defer a.free(bytes);
     try writeAtomic(root, io, "theme.json", bytes, true);
+}
+
+/// Atomically persist the wallpaper-extracted seed color in a dedicated file
+/// (`wallpaper-seed.json`) so wallpaper playback never contends with `theme.json`.
+pub fn commitWallpaperSeed(a: Allocator, io: std.Io, root_path: []const u8, seed: u24) !void {
+    var root = try std.Io.Dir.cwd().createDirPathOpen(io, root_path, .{});
+    defer root.close(io);
+    const document: WallpaperSeedDocument = .{ .seed = seed };
+    const bytes = try std.json.Stringify.valueAlloc(a, document, .{ .whitespace = .indent_2 });
+    defer a.free(bytes);
+    try writeAtomic(root, io, wallpaper_seed_file, bytes, true);
+}
+
+pub fn readWallpaperSeed(a: Allocator, io: std.Io, root: std.Io.Dir) ?u24 {
+    const bytes = root.readFileAlloc(io, wallpaper_seed_file, a, .limited(max_size)) catch return null;
+    defer a.free(bytes);
+    const parsed = std.json.parseFromSlice(WallpaperSeedDocument, a, bytes, .{ .ignore_unknown_fields = true }) catch return null;
+    defer parsed.deinit();
+    if (parsed.value.schema != 1) return null;
+    return parsed.value.seed;
 }
 
 /// Merge user-changed fields with the current disk state under a lock on the
@@ -205,8 +270,13 @@ pub fn commitChanged(a: Allocator, io: std.Io, root_path: []const u8, base: Sett
     var arena: std.heap.ArenaAllocator = .init(a);
     defer arena.deinit();
     var current = try loadSettings(arena.allocator(), io, root, null);
+    if (base.source != draft.source) current.source = draft.source;
     if (!std.mem.eql(u8, base.theme, draft.theme)) current.theme = draft.theme;
     if (base.accent != draft.accent) current.accent = draft.accent;
+    inline for (@typeInfo(DynamicSettings).@"struct".field_names) |name| {
+        if (@field(base.dynamic, name) != @field(draft.dynamic, name))
+            @field(current.dynamic, name) = @field(draft.dynamic, name);
+    }
     inline for (@typeInfo(Metrics).@"struct".field_names) |name| {
         if (@field(base.metrics, name) != @field(draft.metrics, name))
             @field(current.metrics, name) = @field(draft.metrics, name);
@@ -252,6 +322,7 @@ fn parseSelection(arena: Allocator, bytes: []const u8) !Selection {
         else => return error.MalformedSharedSettings,
     };
     if (!validId(selection.theme)) return error.MalformedSharedSettings;
+    if (selection.dynamic) |dynamic| dynamic.validate() catch return error.MalformedSharedSettings;
     if (selection.metrics) |metrics| metrics.validate() catch return error.MalformedSharedSettings;
     return selection;
 }
@@ -271,7 +342,13 @@ fn readSelection(arena: Allocator, io: std.Io, root: std.Io.Dir, malformed: ?*?[
 
 fn loadSettings(arena: Allocator, io: std.Io, root: std.Io.Dir, malformed: ?*?[]const u8) !Settings {
     const selection = try readSelection(arena, io, root, malformed);
-    return .{ .theme = selection.theme, .accent = selection.accent, .metrics = selection.metrics orelse Metrics{} };
+    return .{
+        .source = selection.source,
+        .theme = selection.theme,
+        .accent = selection.accent,
+        .dynamic = selection.dynamic orelse DynamicSettings{},
+        .metrics = selection.metrics orelse Metrics{},
+    };
 }
 
 pub fn load(gpa: Allocator, io: std.Io, root: std.Io.Dir) !Catalog {
@@ -292,6 +369,7 @@ pub fn load(gpa: Allocator, io: std.Io, root: std.Io.Dir) !Catalog {
         };
         break :blk .{};
     };
+    catalog.wallpaper_seed = readWallpaperSeed(gpa, io, root);
     const id = catalog.settings.theme;
     var entries: std.ArrayList(Entry) = .empty;
     if (root.openDir(io, "themes", .{ .iterate = true })) |opened| {
@@ -347,7 +425,7 @@ pub fn load(gpa: Allocator, io: std.Io, root: std.Io.Dir) !Catalog {
         name.* = entry.name;
         if (std.mem.eql(u8, entry.id, id)) catalog.selected = i;
     }
-    if (catalog.status == .valid and !std.mem.eql(u8, id, entries.items[catalog.selected].id)) catalog.status = .missing_preset;
+    if (catalog.status == .valid and catalog.settings.source == .preset and !std.mem.eql(u8, id, entries.items[catalog.selected].id)) catalog.status = .missing_preset;
     catalog.names = names;
     return catalog;
 }
@@ -568,6 +646,42 @@ test "selection read failures never offer destructive recovery" {
     defer unreadable.deinit();
     try std.testing.expectEqual(.unavailable, unreadable.status);
     try std.testing.expectError(error.RecoveryUnavailable, recoverMalformed(a, io, tmp.dir, &unreadable));
+}
+
+test "dynamic wallpaper mode reads wallpaper-seed.json independently of theme.json" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try initialize(io, tmp.dir);
+    const path = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(path);
+
+    try commitWallpaperSeed(a, io, path, 0x3366FF);
+    try commitChanged(a, io, path, .{}, .{
+        .source = .wallpaper,
+        .dynamic = .{ .dark = false, .variant = .vibrant, .contrast_percent = 25 },
+    });
+
+    var catalog = try load(a, io, tmp.dir);
+    defer catalog.deinit();
+    try std.testing.expectEqual(.valid, catalog.status);
+    try std.testing.expectEqual(Source.wallpaper, catalog.settings.source);
+    try std.testing.expectEqual(@as(?u24, 0x3366FF), catalog.wallpaper_seed);
+    try std.testing.expectEqual(DynamicTheme.Variant.vibrant, catalog.settings.dynamic.variant);
+    try std.testing.expect(!catalog.appearance().dark);
+
+    const expected = DynamicTheme.appearanceFromSeed(0x3366FF, .vibrant, false, 0.25);
+    try std.testing.expectEqualDeep(expected, catalog.appearance());
+
+    // Updating wallpaper-seed.json does not alter theme.json user settings.
+    try commitWallpaperSeed(a, io, path, 0xE05A2B);
+    var updated = try load(a, io, tmp.dir);
+    defer updated.deinit();
+    try std.testing.expectEqual(@as(?u24, 0xE05A2B), updated.wallpaper_seed);
+    try std.testing.expectEqual(Source.wallpaper, updated.settings.source);
+    try std.testing.expectEqual(DynamicTheme.Variant.vibrant, updated.settings.dynamic.variant);
+    try std.testing.expect(!std.meta.eql(expected.palette.accent, updated.appearance().palette.accent));
 }
 
 fn expectFile(dir: std.Io.Dir, path: []const u8, expected: []const u8) !void {

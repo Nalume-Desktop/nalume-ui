@@ -8,6 +8,7 @@ pub fn build(b: *std.Build) void {
     const backend = b.option(Backend, "backend", "DVUI backend (default: wayland)") orelse .wayland;
     const native_types = b.option(bool, "native-types", "Expose native backend types with testing DVUI") orelse false;
     const system_fonts = b.dependency("system_fonts", .{ .target = target, .optimize = optimize }).module("system_fonts");
+    const mcu = b.dependency("mcu_zig", .{ .target = target, .optimize = optimize }).module("mcu");
     const dependency = b.dependency("dvui", .{
         .target = target,
         .optimize = optimize,
@@ -22,6 +23,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "dvui", .module = dependency.module("dvui") },
             .{ .name = "views", .module = b.dependency("views", .{ .target = target, .optimize = optimize, .backend = backend, .@"native-types" = native_types }).module("views") },
             .{ .name = "system_fonts", .module = system_fonts },
+            .{ .name = "mcu", .module = mcu },
         },
     });
     // Only the appearance notification module needs the native session bus.
@@ -70,6 +72,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "dvui", .module = test_dvui.module("dvui") },
                 .{ .name = "views", .module = test_views.module("views") },
                 .{ .name = "system_fonts", .module = system_fonts },
+                .{ .name = "mcu", .module = mcu },
             },
         });
         m.addOptions("nalume_ui_options", test_options);
